@@ -9,7 +9,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 test('Superadmin console: appearance is per Superadmin, audit and activity, health, authorization',{skip:!process.env.PG_TEMPLATE_TEST,timeout:120000},async t=>{
  const db=`knockout_console_${process.pid}`,port=56118,base={host:process.env.DB_HOST,port:Number(process.env.DB_PORT),user:process.env.DB_USER,password:process.env.DB_PASSWORD};
  const control=new pg.Client({...base,database:process.env.PGDATABASE||'postgres'});await control.connect();await control.query(`CREATE DATABASE "${db}"`);
- const env={...process.env,PORT:String(port),MASTER_SESSION_SECRET:'isolated-test-signing-key-not-for-deployment',PGDATABASE:db,DB_NAME:'knockout',MASTER_DB_NAME:'knockout_master',SEED_DEMO_DATA:'true',MASTER_BOOTSTRAP_PIN:'654321',REDIS_URL:'',NOTIFICATION_WEBHOOK_URL:'',SMS_WEBHOOK_URL:'',EMAIL_WEBHOOK_URL:''};
+ const env={...process.env,PORT:String(port),MASTER_SESSION_SECRET:'isolated-test-signing-key-not-for-deployment',PGDATABASE:db,DB_NAME:'knockout',MASTER_DB_NAME:'knockout_master',SEED_DEMO_DATA:'true',MASTER_BOOTSTRAP_PIN:'654321',MASTER_BOOTSTRAP_USERNAME:'master',MASTER_BOOTSTRAP_PASSWORD:'test-master-password-1',REDIS_URL:'',NOTIFICATION_WEBHOOK_URL:'',SMS_WEBHOOK_URL:'',EMAIL_WEBHOOK_URL:''};
  let child,logs='',client;
  const launch=async()=>{child=spawn(process.execPath,['--import','./test/fixtures/cancellation-loader.mjs','src/main.js'],{cwd:root,env});child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);for(let i=0;i<150;i++){try{if((await fetch(`http://127.0.0.1:${port}/api/health`)).ok)return}catch{}await new Promise(r=>setTimeout(r,200))}throw new Error(logs)};
  const stop=async()=>{if(child&&child.exitCode===null){child.kill('SIGTERM');await once(child,'exit')}};
@@ -17,8 +17,9 @@ test('Superadmin console: appearance is per Superadmin, audit and activity, heal
  const login=async(hotelId,pin)=>{const r=await call(null,'/public/resolve-login','POST',{hotelId,pin});assert.equal(r.code,200,JSON.stringify(r.body));return r.body};
  try{
   await launch();client=new pg.Client({...base,database:db});await client.connect();const q=async(s,v)=>(await client.query(s,v)).rows;
-  const m1=await login('','654321');const master=m1.accessToken;
-  await q("INSERT INTO knockout_master.master_users(name,pin) VALUES('Second Superadmin','765432')");const m2=(await login('','765432')).accessToken;
+  const masterLogin=async(username,password)=>{const r=await call(null,'/master/login','POST',{username,password});assert.equal(r.code,200,JSON.stringify(r.body));return r.body};
+  const m1=await masterLogin('master','test-master-password-1');const master=m1.accessToken;
+  const {hashPassword}=await import('../src/passwords.js');await q("INSERT INTO knockout_master.master_users(name,pin,username,password_hash) VALUES('Second Superadmin','765432','second',$1)",[await hashPassword('second-master-password')]);const m2=(await masterLogin('second','second-master-password')).accessToken;
   const made=await call(master,'/companies','POST',{companyName:'Second House',adminName:'Maya'});assert.equal(made.code,201);
   await q("UPDATE knockout.users SET pin=lpad(id::text,6,'1')");await q("UPDATE knockout_master.company_users cu SET pin=u.pin FROM knockout.users u JOIN knockout_master.companies c ON c.database_name='knockout' WHERE cu.company_id=c.id AND cu.tenant_user_id=u.id");
   const admin=(await login('1234',(await q("SELECT pin FROM knockout.users WHERE role='admin' AND active LIMIT 1"))[0].pin)).accessToken;
@@ -33,7 +34,7 @@ test('Superadmin console: appearance is per Superadmin, audit and activity, heal
    for(const code of['glass-dark','glass-light','aurora-glass','royal','midnight-glass','classic','glass-dark']){const r=await call(master,'/master/appearance','PUT',{templateId:tpl[code]});assert.equal(r.code,200);assert.equal(r.body.current.code,code)}
    assert.equal((await call(m2,'/master/appearance')).body.current,null,'another Superadmin is unaffected');
    assert.deepEqual(await tenants(),before,'tenant templates and change counts unchanged');
-   assert.equal((await call(master,'/state')).body.appearance.code,'glass-dark');assert.equal((await login('','654321')).appearance.code,'glass-dark');
+   assert.equal((await call(master,'/state')).body.appearance.code,'glass-dark');assert.equal((await masterLogin('master','test-master-password-1')).appearance.code,'glass-dark');
    assert.equal((await call(master,'/master/appearance','PUT',{templateId:'x'})).code,400);assert.equal((await call(master,'/master/appearance','PUT',{templateId:999999})).code,404);
    await q("UPDATE knockout_master.ui_templates SET active=FALSE WHERE code='glass-dark'");assert.equal((await call(master,'/master/appearance')).body.current,null,'inactive template falls back');assert.equal((await call(master,'/master/appearance','PUT',{templateId:tpl['glass-dark']})).code,404);await q("UPDATE knockout_master.ui_templates SET active=TRUE WHERE code='glass-dark'");
    assert.equal((await call(master,'/master/appearance','PUT',{templateId:null})).body.current,null);

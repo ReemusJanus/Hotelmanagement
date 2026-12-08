@@ -47,6 +47,17 @@ export async function apiForm(path, form, options={}) {
   return data;
 }
 
+/** Super Admin console sign-in: username + password, separate from hotel PIN login. */
+export async function masterLogin(username, password) {
+  const response=await fetch(`${API_BASE}/master/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})});
+  const data=await response.json().catch(()=>({message:'Login service returned an invalid response'}));
+  if(!response.ok)throw new Error(data.message||'Unable to sign in');
+  localStorage.removeItem('knockout-company-db');
+  localStorage.setItem('knockout-portal-role',data.role);
+  sessionStorage.setItem('knockout-access-token',data.accessToken);
+  return data;
+}
+
 export async function resolvePortalLogin(hotelId, pin) {
   const masterBase=API_BASE;
   const response=await fetch(`${masterBase}/public/resolve-login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hotelId,pin})});

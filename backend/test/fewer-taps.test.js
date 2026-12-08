@@ -9,7 +9,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 test('fewer-taps server rules: booking availability, seated release, default parcel name',{skip:!process.env.PG_TEMPLATE_TEST,timeout:120000},async t=>{
  const db=`knockout_taps_${process.pid}`,port=56121,base={host:process.env.DB_HOST,port:Number(process.env.DB_PORT),user:process.env.DB_USER,password:process.env.DB_PASSWORD};
  const control=new pg.Client({...base,database:process.env.PGDATABASE||'postgres'});await control.connect();await control.query(`CREATE DATABASE "${db}"`);
- const env={...process.env,PORT:String(port),MASTER_SESSION_SECRET:'isolated-test-signing-key-not-for-deployment',PGDATABASE:db,DB_NAME:'knockout',MASTER_DB_NAME:'knockout_master',SEED_DEMO_DATA:'true',MASTER_BOOTSTRAP_PIN:'654321',REDIS_URL:'',NOTIFICATION_WEBHOOK_URL:'',SMS_WEBHOOK_URL:'',EMAIL_WEBHOOK_URL:''};
+ const env={...process.env,PORT:String(port),MASTER_SESSION_SECRET:'isolated-test-signing-key-not-for-deployment',PGDATABASE:db,DB_NAME:'knockout',MASTER_DB_NAME:'knockout_master',SEED_DEMO_DATA:'true',MASTER_BOOTSTRAP_PIN:'654321',MASTER_BOOTSTRAP_USERNAME:'master',MASTER_BOOTSTRAP_PASSWORD:'test-master-password-1',REDIS_URL:'',NOTIFICATION_WEBHOOK_URL:'',SMS_WEBHOOK_URL:'',EMAIL_WEBHOOK_URL:''};
  let child,logs='',client;
  const launch=async()=>{child=spawn(process.execPath,['--import','./test/fixtures/cancellation-loader.mjs','src/main.js'],{cwd:root,env});child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);for(let i=0;i<150;i++){try{if((await fetch(`http://127.0.0.1:${port}/api/health`)).ok)return}catch{}await new Promise(r=>setTimeout(r,200))}throw new Error(logs)};
  const stop=async()=>{if(child&&child.exitCode===null){child.kill('SIGTERM');await once(child,'exit')}};
@@ -52,7 +52,8 @@ test('fewer-taps server rules: booking availability, seated release, default par
 
   await t.test('parcel name is optional and defaults to its parcel number',async()=>{
    const unnamed=await call(admin,'/parcels','POST',{customerName:'  ',items:[{menuId:menu.id,qty:2}]});assert.equal(unnamed.code,201);
-   assert.equal((await q('SELECT guest_name FROM knockout.orders WHERE id=$1',[unnamed.body.id]))[0].guest_name,`Parcel #${unnamed.body.id}`);
+   const [row]=await q('SELECT guest_name,bill_number FROM knockout.orders WHERE id=$1',[unnamed.body.id]);
+   assert.equal(row.guest_name,`Parcel #${row.bill_number}`,'unnamed parcels are named by their daily bill number');
    const named=await call(admin,'/parcels','POST',{customerName:' Ravi ',items:[{menuId:menu.id,qty:1}]});
    assert.equal((await q('SELECT guest_name FROM knockout.orders WHERE id=$1',[named.body.id]))[0].guest_name,'Ravi');
    assert.equal((await call(waiter,'/parcels','POST',{items:[{menuId:menu.id,qty:1}]})).code,403,'waiter still cannot create parcels');

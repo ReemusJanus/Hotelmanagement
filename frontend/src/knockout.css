@@ -1551,3 +1551,27 @@ button:not(:disabled):active,.primary:not(:disabled):active{transform:translateY
 .dash-row-action.deliver{background:var(--color-primary);border-color:var(--color-primary)}
 .dash-row-action.bill{background:var(--color-success,#2f9e6b);border-color:var(--color-success,#2f9e6b)}
 @media screen { .split-pay-box { display:grid; gap:10px; margin-top:10px; padding:14px; border:1px solid var(--color-border, rgba(0,0,0,.12)); border-radius:14px; background:var(--color-surface-raised, rgba(127,127,127,.06)); } .split-pay-head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; } .split-pay-head small { color:var(--color-text-secondary); } .split-pay-fields { display:grid; grid-template-columns:1fr 1fr; gap:10px; } .split-pay-fields label { display:grid; gap:4px; } .split-pay-fields span { font:600 13px/1.4 var(--font-sans); color:var(--color-label); } .split-pay-fields input { min-height:46px; width:100%; font-variant-numeric:tabular-nums; } .split-pay-box .form-error { margin:0; color:var(--color-error-text); font-size:12.5px; } @media (max-width:360px) { .split-pay-fields { grid-template-columns:1fr; } } }
+
+/* Dine-in items packed to take away, and combo delete. Screen only. */
+@media screen {
+.cart-lines .parcel-toggle { display:inline-flex; align-items:center; gap:4px; width:max-content; margin-top:4px; padding:3px 8px; border-radius:999px; border:1px solid currentColor; background:transparent; color:inherit; opacity:.7; font-size:11px; font-weight:600; line-height:1.3; cursor:pointer; }
+.cart-lines .parcel-toggle[aria-pressed="true"] { opacity:1; background:#c2410c; border-color:#c2410c; color:#fff; }
+.cart-lines .cart-line-parcel { box-shadow:inset 3px 0 0 #c2410c; }
+.parcel-tag { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:4px; background:#c2410c; color:#fff; font-style:normal; font-size:10.5px; font-weight:800; letter-spacing:.06em; vertical-align:middle; }
+.food-card .combo-delete { display:inline-flex; align-items:center; gap:5px; color:#b42318; border-color:rgba(180,35,24,.35); }
+.food-card .combo-delete:hover:not(:disabled) { background:rgba(180,35,24,.08); }
+}
+
+/* Delete a group opened by mistake; takeaway reminder on the counter's bill. Screen only. */
+@media screen {
+.mistake-group { display:grid; gap:8px; margin:12px 0; padding:12px 14px; border-radius:12px; border:1px dashed rgba(180,35,24,.35); background:rgba(180,35,24,.04); }
+.mistake-group p { margin:0; font-size:13px; }
+.danger-outline { display:inline-flex; align-items:center; justify-content:center; gap:6px; color:#b42318 !important; border-color:rgba(180,35,24,.4) !important; }
+.danger-outline:hover:not(:disabled) { background:rgba(180,35,24,.08) !important; }
+.payment-panel .delete-group-btn { width:100%; margin-top:10px; }
+.takeaway-banner { display:flex; align-items:center; gap:12px; margin:10px 0; padding:12px 14px; border-radius:12px; background:#c2410c; color:#fff; }
+.takeaway-banner b { display:block; font-size:15px; }
+.takeaway-banner small { display:block; opacity:.92; font-size:12.5px; }
+.choice-dialog .confirm-actions { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.confirm-dialog label textarea { width:100%; min-height:70px; margin-top:6px; }
+}

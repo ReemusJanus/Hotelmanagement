@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {hashPassword, verifyPassword, dummyHash, usernameProblem, passwordProblem} from '../passwords.js';
 import {
   validTenant,
   ident,
@@ -53,7 +54,8 @@ export async function generateTemporaryPin() {
 
 export async function findPortalLogins(role, pin, includeInactive = false, hotelId = null) {
   const matches = [];
-  if (!role || role === 'superadmin') {
+  // Master PINs only matter for uniqueness checks; a hotel login never resolves to Super Admin.
+  if (role === 'superadmin' || (!role && !hotelId)) {
     const [[masterUser]] = await masterPool.query(`SELECT id,name FROM master_users WHERE pin=? ${includeInactive ? '' : 'AND active=TRUE'} LIMIT 1`, [String(pin)]);
     if (masterUser) matches.push({ ...masterUser, role: 'superadmin', companyDatabase: null, companyName: 'KnockOUT Master' });
   }
@@ -322,18 +324,13 @@ export async function resolveLogin(req, res) {
   const hotelId = String(req.body.hotelId || '');
   const pin = String(req.body.pin || '');
 
-  if (!hotelId || hotelId === '0000') {
-    const [[masterUser]] = await masterPool.query('SELECT id,name FROM master_users WHERE pin=? AND active=TRUE LIMIT 1', [pin]);
-    if (masterUser) {
-      const user = { ...masterUser, role: 'superadmin', companyDatabase: null, companyName: 'KnockOUT Master', hotelId: '0000' };
-      return res.json({ ...user, appearance: await console_.preference(user.id), accessToken: issuePortalToken(user) });
-    }
-    if (!hotelId) {
+  if (hotelId === '0000') return res.status(400).json({ message: 'Super Admin signs in with a username and password. Choose “Login as Super Admin”.' });
+  if (!hotelId) {
+    {
       const [[application]] = await masterPool.query('SELECT id,company_name "companyName",admin_name name,status,completed_at "completedAt" FROM company_registration_requests WHERE temporary_pin=? AND completed_at IS NULL LIMIT 1', [pin]);
       if (application) return res.json({ ...application, role: 'applicant', temporaryPin: pin });
-      return res.status(401).json({ message: 'Invalid Super Admin or temporary onboarding PIN. Hotel staff must enter their Hotel ID.' });
+      return res.status(401).json({ message: 'Invalid temporary onboarding PIN. Hotel staff must enter their Hotel ID.' });
     }
-    return res.status(401).json({ message: 'Invalid Master Hotel ID or PIN' });
   }
 
   if (!/^[0-9]{4}$/.test(hotelId) || !/^[0-9]{4,6}$/.test(pin)) {
@@ -408,18 +405,60 @@ export async function completeRegistration(req, res) {
   res.status(201).json({ success: true, hotelId: company.hotelId, adminPin: company.adminPin, companyName: company.companyName, expiresAt: expires });
 }
 
+const MASTER_LOCK_AFTER = 5, MASTER_SESSION_MS = 4 * 60 * 60 * 1000;
+const audit = (event, details = {}) => console.warn(JSON.stringify({ event, ...details, at: new Date().toISOString() }));
+/** Super Admin sign-in: username + password only. Five misses lock the account for 15 minutes. */
 export async function postMasterLogin(req, res) {
-  const [[user]] = await masterPool.query('SELECT id,name FROM master_users WHERE pin=? AND active=TRUE', [req.body.pin]);
-  if (!user) return res.status(401).json({ message: 'Invalid KnockOUT Master PIN' });
-  const result = { ...user, role: 'superadmin', companyDatabase: null };
-  res.json({ ...result, appearance: await console_.preference(user.id), accessToken: issuePortalToken(result) });
+  const username = String(req.body?.username || '').trim().toLowerCase(), password = String(req.body?.password || '');
+  const fail = () => res.status(401).json({ message: 'Incorrect username or password' });
+  if (!username || !password || username.length > 80 || password.length > 200) { await verifyPassword(password, dummyHash); return fail(); }
+  const [[user]] = await masterPool.query('SELECT id,name,active,password_hash,failed_logins,locked_until>NOW() locked,(locked_until IS NOT NULL AND locked_until<=NOW()) "lockExpired" FROM master_users WHERE lower(username)=? LIMIT 1', [username]);
+  const ok = await verifyPassword(password, user?.password_hash || dummyHash);
+  if (!user || !user.active || !user.password_hash) { audit('master_login_failed', { reason: 'unknown_user' }); return fail(); }
+  if (user.locked) { audit('master_login_locked', { userId: user.id }); return res.status(429).json({ message: 'Too many failed attempts. Try again in 15 minutes.' }); }
+  if (!ok) {
+    const count = (user.lockExpired ? 0 : Number(user.failed_logins || 0)) + 1, lock = count >= MASTER_LOCK_AFTER;
+    await masterPool.query(`UPDATE master_users SET failed_logins=?,locked_until=${lock ? "NOW()+INTERVAL '15 minutes'" : 'NULL'} WHERE id=?`, [lock ? 0 : count, user.id]);
+    audit(lock ? 'master_login_lockout' : 'master_login_failed', { userId: user.id, attempts: count });
+    return lock ? res.status(429).json({ message: 'Too many failed attempts. Try again in 15 minutes.' }) : fail();
+  }
+  await masterPool.query('UPDATE master_users SET failed_logins=0,locked_until=NULL WHERE id=?', [user.id]);
+  audit('master_login', { userId: user.id });
+  const result = { id: user.id, name: user.name, username, role: 'superadmin', companyDatabase: null, companyName: 'Byteberrytech Master', hotelId: '0000' };
+  res.json({ ...result, appearance: await console_.preference(user.id), accessToken: issuePortalToken(result, MASTER_SESSION_MS) });
+}
+
+/** Super Admin changes a master account's username and password from the console. */
+export async function updateMasterUserLogin(req, res) {
+  const username = String(req.body?.username || '').trim().toLowerCase(), password = req.body?.password;
+  const problem = usernameProblem(username) || passwordProblem(password);
+  if (problem) return res.status(400).json({ message: problem });
+  const [[user]] = await masterPool.query('SELECT id FROM master_users WHERE id=?', [req.params.userId]);
+  if (!user) return res.status(404).json({ message: 'Master user not found' });
+  const [[taken]] = await masterPool.query('SELECT id FROM master_users WHERE lower(username)=? AND id<>?', [username, user.id]);
+  if (taken) return res.status(409).json({ message: 'This username is already used by another Super Admin' });
+  await masterPool.query('UPDATE master_users SET username=?,password_hash=?,failed_logins=0,locked_until=NULL,password_changed_at=NOW() WHERE id=?', [username, await hashPassword(password), user.id]);
+  audit('master_credentials_changed', { userId: user.id, by: req.masterSession?.id });
+  res.json({ ok: true, userId: user.id, username });
+}
+
+/** First run only: gives the oldest active master account a username and password from the environment. */
+export async function bootstrapMasterLogin(env = process.env) {
+  const username = String(env.MASTER_BOOTSTRAP_USERNAME || '').trim().toLowerCase(), password = env.MASTER_BOOTSTRAP_PASSWORD;
+  if (!username || !password) return;
+  const [[configured]] = await masterPool.query('SELECT COUNT(*)::int n FROM master_users WHERE password_hash IS NOT NULL');
+  if (configured.n) return;
+  const problem = usernameProblem(username) || passwordProblem(password);
+  if (problem) throw new Error(`MASTER_BOOTSTRAP credentials rejected: ${problem}`);
+  const [[user]] = await masterPool.query('SELECT id FROM master_users WHERE active=TRUE ORDER BY id LIMIT 1');
+  if (user) await masterPool.query('UPDATE master_users SET username=?,password_hash=?,password_changed_at=NOW() WHERE id=?', [username, await hashPassword(password), user.id]);
 }
 
 export async function getMasterState(req, res) {
   await enforceSubscriptions();
   await generateMonthlySaasInvoices();
   const [companies] = await masterPool.query('SELECT c.id,c.company_name "companyName",c.database_name "databaseName",c.hotel_id "hotelId",c.modules,c.admin_name "adminName",c.email,c.phone,c.status,c.created_at "createdAt",t.id "templateId",t.code "templateCode",t.name "templateName",c.template_change_count "templateChangesUsed" FROM companies c LEFT JOIN ui_templates t ON t.id=c.template_id ORDER BY c.id');
-  const [masterUsers] = await masterPool.query("SELECT id,name,pin,active,'superadmin' role FROM master_users ORDER BY name");
+  const [masterUsers] = await masterPool.query("SELECT id,name,username,active,'superadmin' role,password_changed_at \"passwordChangedAt\" FROM master_users ORDER BY name");
   const [registrationRequests] = await masterPool.query("SELECT id,company_name \"companyName\",hotel_id \"hotelId\",admin_name \"adminName\",email,phone,status,package_code \"packageCode\",period_months \"periodMonths\",selected_modules \"selectedModules\",review_note \"reviewNote\",company_id \"companyId\",created_at \"createdAt\",reviewed_at \"reviewedAt\",completed_at \"completedAt\" FROM company_registration_requests ORDER BY (CASE status WHEN 'pending' THEN 1 WHEN 'approved' THEN 2 WHEN 'rejected' THEN 3 ELSE 0 END),id DESC");
   const [invoices] = await masterPool.query('SELECT i.id,i.company_id "companyId",c.company_name "companyName",c.hotel_id "hotelId",to_char(i.billing_month, \'YYYY-MM\') "billingMonth",i.line_items "lineItems",i.subtotal,i.tax_rate "taxRate",i.tax,i.total,i.status,i.paid_at "paidAt",i.generated_at "generatedAt" FROM saas_invoices i JOIN companies c ON c.id=i.company_id ORDER BY i.billing_month DESC,c.company_name');
   const [subscriptions] = await masterPool.query('SELECT s.id,s.company_id "companyId",c.company_name "companyName",s.package_code "packageCode",s.period_months "periodMonths",s.started_at "startedAt",s.expires_at "expiresAt",s.grace_ends_at "graceEndsAt",s.status FROM tenant_subscriptions s JOIN companies c ON c.id=s.company_id ORDER BY s.id DESC');

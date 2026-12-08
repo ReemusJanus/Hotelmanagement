@@ -2,7 +2,7 @@ import BillReceipt from './ThermalReceipt';
 import {openPrinter} from './thermal-print.mjs';
 import {isJuiceItem} from './production-routing.js';
 import { createPortal } from "react-dom";
-import LandingStory from "./LandingStory";
+import LandingStory from "./synapse/SynapseLanding";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   LayoutDashboard,
@@ -48,8 +48,16 @@ import {
   Sparkles,
   Pencil,
   Split,
+  ShieldCheck,
+  KeyRound,
+  Eye,
+  EyeOff,
+  LockKeyhole,
+  UserRound,
+  ArrowLeft,
 } from "lucide-react";
-import { api, apiForm, resolvePortalLogin, submitCompanyRegistration, getOnboardingStatus, completeCompanyRegistration, saveReport } from "./api";
+import "./signin.css";
+import { api, apiForm, resolvePortalLogin, masterLogin, submitCompanyRegistration, getOnboardingStatus, completeCompanyRegistration, saveReport } from "./api";
 import AttendancePanel from "./AttendancePanel";
 import { AdminDashboard, StationDashboard } from "./Dashboard";
 import { TemplateProvider, useTemplate } from "./templates/TemplateProvider";
@@ -258,12 +266,15 @@ function CompanyApp() {
 function PublicLanding(props) { return <LandingStory {...props}/>; }
 
 function Login({ onLogin }) {
-  const routeFromPath = () => location.pathname === "/login" ? "login" : location.pathname === "/register" ? "register" : "landing";
-  const [mode,setMode]=useState(routeFromPath),[hotelId,setHotelId]=useState(""),[pin, setPin] = useState(""),
+  const routeFromPath = () => location.pathname.startsWith("/login") ? "login" : location.pathname === "/register" ? "register" : "landing";
+  const accessFromPath = () => location.pathname === "/login/super-admin" ? "master" : "hotel";
+  const [mode,setMode]=useState(routeFromPath),[access,setAccess]=useState(accessFromPath),[hotelId,setHotelId]=useState(""),[pin, setPin] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [verified, setVerified] = useState(false),
-    input = useRef(null), loginPage = useRef(null), pinRow = useRef(null);
+    [username, setUsername] = useState(""), [password, setPassword] = useState(""), [showPassword, setShowPassword] = useState(false),
+    input = useRef(null), loginPage = useRef(null), pinRow = useRef(null), hotelInput = useRef(null), autoJumped = useRef(0);
+  const applicant = access === "applicant";
   useEffect(() => {
     if (mode !== "login") return;
     const viewport = window.visualViewport;
@@ -305,29 +316,26 @@ function Login({ onLogin }) {
     };
   }, [mode]);
   useEffect(() => {
-    const update = () => setMode(routeFromPath());
+    const update = () => { setMode(routeFromPath()); setAccess(accessFromPath()); setError(""); };
     addEventListener("popstate", update);
     return () => removeEventListener("popstate", update);
   }, []);
   useEffect(() => {
-    if (hotelId.length === 4 && (hotelId === "0000" ? pin.length >= 4 : pin.length === 6) && !busy) { const timer = setTimeout(() => submit(), 550); return () => clearTimeout(timer); }
-    if (!hotelId && pin.length >= 4 && pin.length <= 6 && !busy) {
-      const timer = setTimeout(() => submit(), 550);
-      return () => clearTimeout(timer);
-    }
-  }, [hotelId, pin]);
+    if (access === "master" || busy) return;
+    if ((applicant ? pin.length === 6 : hotelId.length === 4 && pin.length === 6)) { const timer = setTimeout(() => submit(), 450); return () => clearTimeout(timer); }
+  }, [hotelId, pin, access]);
+  function finishLogin(user) {
+    setVerified(true);
+    setTimeout(() => { history.replaceState({}, "", "/"); onLogin(user); }, 500);
+  }
   async function submit(e) {
     e?.preventDefault();
-    const masterAttempt = (!hotelId || hotelId === "0000") && pin.length >= 4 && pin.length <= 6;
-    if ((!masterAttempt && (hotelId.length !== 4 || pin.length !== 6)) || busy) return;
+    if (busy || pin.length !== 6 || (!applicant && hotelId.length !== 4)) return;
     setBusy(true);
     setError("");
     try {
-      const user = await resolvePortalLogin(hotelId, pin);
-      setVerified(true);
-      setTimeout(() => { history.replaceState({}, "", "/"); onLogin(user); }, 500);
+      finishLogin(await resolvePortalLogin(applicant ? "" : hotelId, pin));
     } catch (e) {
-      if (!hotelId && pin.length < 6) return;
       setError(e.message);
       setPin("");
       setTimeout(() => input.current?.focus(), 100);
@@ -335,64 +343,99 @@ function Login({ onLogin }) {
       setBusy(false);
     }
   }
+  async function submitMaster(e) {
+    e.preventDefault();
+    if (busy || !username.trim() || !password) return;
+    setBusy(true);
+    setError("");
+    try {
+      finishLogin(await masterLogin(username.trim(), password));
+    } catch (e) {
+      setError(e.message);
+      setPassword("");
+    } finally {
+      setBusy(false);
+    }
+  }
+  function switchAccess(next) {
+    history.pushState({}, "", next === "master" ? "/login/super-admin" : "/login");
+    setAccess(next); setError(""); setPin(""); setPassword("");
+    setTimeout(() => (next === "hotel" ? hotelInput.current : next === "applicant" ? input.current : null)?.focus(), 60);
+  }
   function navigate(next) {
     const path = next === "login" ? "/login" : next === "register" ? "/register" : "/";
     history.pushState({}, "", path);
     setMode(next);
+    setAccess("hotel");
   }
   if(mode==="landing")return <PublicLanding login={()=>navigate("login")} register={()=>navigate("register")}/>;
   if(mode==="register")return <PublicCompanyRegistration back={()=>navigate("landing")}/>;
+  const pinBoxes = (
+    <div ref={pinRow} className="web-otp-grid six-digit signin-pin" onClick={() => input.current?.focus()}>
+      {[0, 1, 2, 3, 4, 5].map((_, index) => (
+        <span key={index} className={`${pin.length === index ? "active" : ""} ${pin.length > index ? "filled" : ""}`}>
+          <b>{pin[index] ? "•" : ""}</b>
+          {pin.length === index && !verified ? <u /> : null}
+        </span>
+      ))}
+      <input ref={input} className="web-otp-input" aria-label="Six-digit access PIN" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))} onKeyDown={(e) => { if (e.key === "Tab" && !e.shiftKey && !pin && Date.now() - autoJumped.current < 2000) { e.preventDefault(); autoJumped.current = 0; } }} inputMode="numeric" autoComplete="one-time-code" maxLength="6" autoFocus={applicant} />
+    </div>
+  );
   return (
-    <main ref={loginPage} className="web-auth otp-entry">
-      <header className="otp-web-brand">
-        <span className="logo">B</span>
-        <b>Byteberrytech</b>
-        <small>UNIVERSAL ACCESS · ONE APPLICATION</small>
-      </header>
-      <section className={`web-otp-card ${verified ? "verified" : ""}`}>
-        <i />
-        <div className="otp-premium-mark"><span>B</span><div><b>Byteberrytech Access</b><small>Secure multi-tenant gateway</small></div><em>ENCRYPTED</em></div>
-        <span className="eyebrow">SAAS HOTEL ACCESS</span>
-        <h1>{verified ? "Access verified" : "Enter Hotel ID & PIN"}</h1>
-        <p>
-          {verified
-            ? "Opening your correct workspace…"
-            : "Your Hotel ID selects the correct company. Your PIN opens your assigned portal."}
-        </p>
-        <label className="hotel-id-field"><span>4-DIGIT HOTEL ID <em>NOT REQUIRED FOR SUPER ADMIN</em></span><input value={hotelId} onChange={(e)=>setHotelId(e.target.value.replace(/\D/g,"").slice(0,4))} inputMode="numeric" maxLength="4" placeholder="Hotel staff: 1234" autoFocus/></label>
-        <div
-          ref={pinRow}
-          className="web-otp-grid six-digit"
-          onClick={() => input.current?.focus()}
-        >
-          {[0, 1, 2, 3, 4, 5].map((_, index) => (
-            <span
-              key={index}
-              className={`${pin.length === index ? "active" : ""} ${pin.length > index ? "filled" : ""}`}
-            >
-              <b>{pin[index] || ""}</b>
-              {pin.length === index && !verified ? <u /> : null}
-            </span>
-          ))}
-        <input
-          ref={input}
-          className="web-otp-input"
-          aria-label="Six-digit access PIN"
-          value={pin}
-          onChange={(e) =>
-            setPin(e.target.value.replace(/\D/g, "").slice(0, 6))
-          }
-          inputMode="numeric"
-          autoComplete="one-time-code"
-          maxLength="6"
-        />
-        </div>
-        {busy ? <div className="otp-spinner" /> : null}
-        {error ? <div className="web-otp-error">{error}</div> : null}
-        <small className="otp-demo">
-          Super Admin: enter only your Master PIN. Hotel staff: enter Hotel ID and six-digit PIN.
-        </small>
-      </section>
+    <main ref={loginPage} className={`web-auth otp-entry signin-premium ${access === "master" ? "is-master" : ""}`}>
+      <div className="signin-shell">
+        <aside className="signin-aside" aria-hidden="true">
+          <div className="signin-brand"><span className="signin-logo">B</span><div><b>Byteberrytech</b><small>Hospitality OS</small></div></div>
+          <div className="signin-pitch">
+            <h2>Every table, kitchen and bill — in one calm place.</h2>
+            <ul>
+              <li><UtensilsCrossed size={17} /> Live table sessions &amp; shared tables</li>
+              <li><ChefHat size={17} /> Kitchen and juice station in real time</li>
+              <li><ReceiptText size={17} /> Premium thermal bills, split payments</li>
+            </ul>
+          </div>
+          <small className="signin-foot"><ShieldCheck size={14} /> Encrypted session · Each hotel's data kept separate</small>
+        </aside>
+        <section className={`signin-card ${verified ? "verified" : ""}`}>
+          <header className="signin-mobile-brand"><span className="signin-logo">B</span><b>Byteberrytech</b></header>
+          {verified ? (
+            <div className="signin-verified"><CheckCircle2 size={44} /><h1>Access verified</h1><p>Opening your workspace…</p></div>
+          ) : access === "master" ? (
+            <form className="signin-form" onSubmit={submitMaster}>
+              <span className="signin-badge master"><ShieldCheck size={14} /> SUPER ADMIN CONSOLE</span>
+              <h1>Super Admin sign in</h1>
+              <p>Use your console username and password. Hotel PINs don't work here.</p>
+              <label className="signin-field"><span>Username</span><div><UserRound size={18} /><input className="signin-input" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck="false" autoFocus maxLength="80" placeholder="your.username" /></div></label>
+              <label className="signin-field"><span>Password</span><div><LockKeyhole size={18} /><input className="signin-input" type={showPassword ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" maxLength="200" placeholder="••••••••••••" /><button type="button" className="signin-eye" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button></div></label>
+              {error ? <div className="web-otp-error" role="alert">{error}</div> : null}
+              <button className="signin-primary" disabled={busy || !username.trim() || !password}>{busy ? "Signing in…" : <>Sign in to console <ArrowRight size={17} /></>}</button>
+              <button type="button" className="signin-back" onClick={() => switchAccess("hotel")}><ArrowLeft size={15} /> Back to hotel staff sign in</button>
+            </form>
+          ) : (
+            <form className="signin-form" onSubmit={submit}>
+              <span className="signin-badge">{applicant ? "NEW HOTEL REGISTRATION" : "HOTEL STAFF SIGN IN"}</span>
+              <h1>{applicant ? "Continue registration" : "Welcome back"}</h1>
+              <p>{applicant ? "Enter the temporary 6-digit PIN you received when you applied." : "Enter your 4-digit Hotel ID and your personal 6-digit PIN."}</p>
+              {!applicant ? (
+                <label className="hotel-id-field signin-field"><span>Hotel ID</span><div><Building2 size={18} /><input className="signin-input" ref={hotelInput} value={hotelId} onChange={(e)=>{const next=e.target.value.replace(/\D/g,"").slice(0,4);setHotelId(next);// The 4th digit moves straight to the PIN; a Tab pressed out of habit right after is absorbed.
+ if(next.length===4&&hotelId.length<4){autoJumped.current=Date.now();setTimeout(()=>input.current?.focus(),0);}}} inputMode="numeric" maxLength="4" placeholder="e.g. 1234" autoFocus/></div></label>
+              ) : null}
+              <div className="signin-field"><span>{applicant ? "Temporary PIN" : "PIN"}</span>{pinBoxes}</div>
+              {busy ? <div className="otp-spinner" /> : null}
+              {error ? <div className="web-otp-error" role="alert">{error}</div> : null}
+              {applicant ? (
+                <button type="button" className="signin-back" onClick={() => switchAccess("hotel")}><ArrowLeft size={15} /> Back to hotel staff sign in</button>
+              ) : (
+                <>
+                  <div className="signin-divider"><span>or</span></div>
+                  <button type="button" className="signin-switch" onClick={() => switchAccess("master")}><ShieldCheck size={18} /><span><b>Access the management portal</b><small>Username &amp; password</small></span><ArrowRight size={16} /></button>
+                  <button type="button" className="signin-switch signin-switch-new" onClick={() => switchAccess("applicant")}><KeyRound size={18} /><span><b>Registered a new hotel?</b><small>Continue with your temporary PIN</small></span><ArrowRight size={16} /></button>
+                </>
+              )}
+            </form>
+          )}
+        </section>
+      </div>
     </main>
   );
 }
@@ -431,6 +474,7 @@ function SuperAdminApp({ authenticatedUser = null, onLogout = null }) {
     [data, setData] = useState(null),
     [masterAction, setMasterAction] = useState(null),
     [pinUser, setPinUser] = useState(null),
+    [changingLogin, setChangingLogin] = useState(false),
     [selectedCompanyId, setSelectedCompanyId] = useState(null),
     [selectedRegistrationId,setSelectedRegistrationId]=useState(null),
     [companySection, setCompanySection] = useState("overview"),
@@ -584,6 +628,7 @@ function SuperAdminApp({ authenticatedUser = null, onLogout = null }) {
         <div className="mobile-header-account">
           <NoticeCentre notices={masterNotices} open={openNotice}/>
           <span className="mobile-header-name" title={user.name || "Master Admin"}>{user.name?.trim().split(/\s+/)[0] || "Master"}</span>
+          <button type="button" onClick={() => setChangingLogin(true)} aria-label="Change Super Admin login" title="Change login"><KeyRound size={18}/></button>
           <button type="button" onClick={logoutMaster} aria-label="Logout" title="Logout"><LogOut size={18}/></button>
         </div>
       </aside>
@@ -595,6 +640,7 @@ function SuperAdminApp({ authenticatedUser = null, onLogout = null }) {
             <div className="header-user">
               <span className="header-avatar">BT</span>
               <span className="header-user-copy"><b>{user.name || "Byteberrytech Master"}</b><small>Super Admin</small></span>
+              <button onClick={() => setChangingLogin(true)} title="Change login" aria-label="Change Super Admin login"><KeyRound size={17}/></button>
               <button onClick={logoutMaster} title="Logout" aria-label="Logout"><LogOut size={17}/></button>
             </div>
           </div>
@@ -637,6 +683,7 @@ function SuperAdminApp({ authenticatedUser = null, onLogout = null }) {
           confirm={confirmMasterAction}
         />
       ) : null}
+      {changingLogin ? <MasterLoginModal user={user} close={() => setChangingLogin(false)} /> : null}
       {pinUser ? (
         <MasterPinModal
           entry={pinUser}
@@ -792,6 +839,41 @@ function MasterUsers({ company, changePin }) {
   );
 }
 
+/** Super Admin changes their own console username and password. */
+function MasterLoginModal({ user, close }) {
+  const [username, setUsername] = useState(user.username || ""), [password, setPassword] = useState(""), [confirm, setConfirm] = useState(""),
+    [busy, setBusy] = useState(false), [error, setError] = useState(""), [done, setDone] = useState(false);
+  const mismatch = confirm && password !== confirm, valid = username.trim().length >= 3 && password.length >= 12 && password === confirm;
+  async function save(e) {
+    e.preventDefault();
+    if (!valid || busy) return;
+    setBusy(true); setError("");
+    try { await api(`/master-users/${user.id}/login`, { method: "PATCH", body: JSON.stringify({ username: username.trim(), password }) }); setDone(true); }
+    catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+  return (
+    <Modal close={close} hideClose={busy}>
+      <div className="master-action-icon"><KeyRound size={24} /></div>
+      <span className="eyebrow">SUPER ADMIN LOGIN</span>
+      <h2>{done ? "Login updated" : "Change username & password"}</h2>
+      {done ? (<><p>Use the new username and password next time you sign in as Super Admin.</p><div className="master-action-buttons"><button className="primary" onClick={close}>Done</button></div></>) : (
+        <form onSubmit={save}>
+          <p>Passwords need at least 12 characters. A long phrase is easiest to remember.</p>
+          <label className="master-confirm-input">USERNAME<input value={username} onChange={(e) => setUsername(e.target.value.toLowerCase())} autoComplete="username" autoCapitalize="none" maxLength="80" disabled={busy} autoFocus /></label>
+          <label className="master-confirm-input">NEW PASSWORD<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" maxLength="200" disabled={busy} /></label>
+          <label className="master-confirm-input">CONFIRM PASSWORD<input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" maxLength="200" disabled={busy} /></label>
+          {mismatch ? <div className="form-error">Passwords don't match.</div> : password && password.length < 12 ? <div className="form-error">At least 12 characters.</div> : null}
+          {error ? <div className="form-error">{error}</div> : null}
+          <div className="master-action-buttons">
+            <button type="button" onClick={close} disabled={busy}>Cancel</button>
+            <button className="primary" disabled={!valid || busy}>{busy ? "Saving…" : "Save login"}</button>
+          </div>
+        </form>
+      )}
+    </Modal>
+  );
+}
 function MasterPinModal({ entry, close, refresh, toast }) {
   const [pin, setPin] = useState(""),
     [busy, setBusy] = useState(false),
@@ -1112,11 +1194,17 @@ function Toast({ notice, tone }) {
 // Promise-based confirmation used for every destructive action.
 let askConfirmation = null;
 function confirmAction(options) { return askConfirmation ? askConfirmation(options) : Promise.resolve(window.confirm(options.title)); }
+/** Asks a question with several answers. Resolves to the chosen value, or null when the dialog is closed. */
+function chooseAction(options) { return askConfirmation ? askConfirmation(options) : Promise.resolve(null); }
 function ConfirmHost() {
   const [request,setRequest]=useState(null);
   useEffect(()=>{const ask=options=>new Promise(resolve=>setRequest({...options,resolve}));askConfirmation=ask;return()=>{if(askConfirmation===ask)askConfirmation=null}},[]);
   if(!request)return null;
   const finish=answer=>{request.resolve(answer);setRequest(null)};
+  if(request.choices)return <Modal close={()=>finish(null)} className="confirm-dialog choice-dialog" label={request.title}>
+    {request.icon?<span className="confirm-icon choice-icon">{request.icon}</span>:null}<h2>{request.title}</h2>{request.message?<p>{request.message}</p>:null}
+    <div className="confirm-actions">{request.choices.map(c=><button key={String(c.value)} type="button" className={c.primary?"primary":"secondary"} onClick={()=>finish(c.value)}>{c.label}</button>)}</div>
+  </Modal>;
   return <Modal close={()=>finish(false)} className="confirm-dialog" label={request.title} hideX>
     <span className="confirm-icon"><AlertTriangle size={22}/></span><h2>{request.title}</h2><p>{request.message}</p>
     <div className="confirm-actions"><button type="button" className="secondary" onClick={()=>finish(false)}>{request.cancelLabel||"Keep it"}</button><button type="button" className="danger" onClick={()=>finish(true)}>{request.confirmLabel||"Delete"}</button></div>
@@ -1272,7 +1360,7 @@ function Admin({ data, refresh, user, logout, toast }) {
   const openPage = (next) => { if (next === "appearance") { setSettingsTab("appearance"); setPage("settings"); } else setPage(next); };
   const notices = [
     user.templateNotice && { title: `Template request ${user.templateNotice.status}`, detail: `${user.templateNotice.templateName} · open Appearance`, page: "appearance" },
-    billing.length && { title: `${billing.length} table${billing.length === 1 ? "" : "s"} waiting to pay`, detail: billing.length === 1 ? "Take payment now" : "Take payment, oldest first", page: "tables", action: () => { setPayIntent([...billing].sort((a, b) => a.id - b.id)[0].id); setPage("tables"); } },
+    billing.length && { title: `${billing.length} table${billing.length === 1 ? "" : "s"} waiting to pay`, detail: billing.some(hasParcel) ? `Parcel to hand over · ${billing.filter(hasParcel).length === 1 ? "1 bill" : `${billing.filter(hasParcel).length} bills`}` : billing.length === 1 ? "Take payment now" : "Take payment, oldest first", page: "tables", action: () => { setPayIntent([...billing].sort((a, b) => a.id - b.id)[0].id); setPage("tables"); } },
     pendingStaff.length && { title: `${pendingStaff.length} pending staff approval${pendingStaff.length === 1 ? "" : "s"}`, detail: "Review chef requests", page: "staff" },
     pendingStockRequests.length && { title: `${pendingStockRequests.length} kitchen stock request${pendingStockRequests.length === 1 ? "" : "s"}`, detail: "Chef requested replenishment", page: "stock" },
     lowStock.length && { title: `${lowStock.length} low-stock item${lowStock.length === 1 ? "" : "s"}`, detail: "At or below minimum level", page: "stock" },
@@ -1526,7 +1614,7 @@ function TableCard({ table, order, data, onClick, onBill, onPay, onEdit, onWaite
           served: { key: "kitchen-served", label: "Served" },
           billing_requested: {
             key: "payment-requested",
-            label: "Payment requested",
+            label: hasParcel(order) ? "Payment requested · Parcel" : "Payment requested",
           },
         }[order.status]
       : null,
@@ -1568,7 +1656,7 @@ function TableCard({ table, order, data, onClick, onBill, onPay, onEdit, onWaite
         </div>
         {paymentRequested ? (
           <div className="table-payment-alert">
-            <Bell size={15} /> Waiter sent this table for billing
+            <Bell size={15} /> {hasParcel(order) ? "Billing requested · parcel to hand over" : "Waiter sent this table for billing"}
           </div>
         ) : null}
         {order?.items?.some((it) => {
@@ -1628,7 +1716,7 @@ function TableCard({ table, order, data, onClick, onBill, onPay, onEdit, onWaite
           <footer>
             <Clock3 size={13} />
             {elapsed(order.createdAt)}
-            <b>#{order.id}</b>
+            <b>#{billNumber(order)}</b>
           </footer>
         ) : table.activeBookingId ? (
           <footer><CheckCircle2 size={13}/> Guest seated · Take order</footer>
@@ -1694,7 +1782,7 @@ function AdminTableDetails({ table, order, data, close, refresh, toast, user }) 
       <span className="eyebrow">LIVE TABLE STATUS</span><button type="button" className="secondary" onClick={close}>All groups</button>
       <div className="table-detail-title">
         <div>
-          <h2>Table {table.number}</h2>{order&&<p>{order.guestName||'Walk-in Guest'} · Group #{order.id} · {order.guestCount||1} guests</p>}
+          <h2>Table {table.number}</h2>{order&&<p>{order.guestName||'Walk-in Guest'} · Bill #{billNumber(order)} · {order.guestCount||1} guests</p>}
           <p>
             {table.area} · {table.seats} seats
           </p>
@@ -1716,9 +1804,10 @@ function AdminTableDetails({ table, order, data, close, refresh, toast, user }) 
         </div>
         <div>
           <small>Active order</small>
-          <b>{order ? `#${order.id}` : "None"}</b>
+          <b>{order ? `Bill #${billNumber(order)}` : "None"}</b>
         </div>
       </div>
+      {hasParcel(order) ? <div className="takeaway-banner" role="status"><Package size={20}/><div><b>Takeaway — hand over the parcel</b><small>{order.items.some((i) => i.takeaway) ? "Items marked Parcel are packed to take away." : "The waiter says this guest has a parcel to collect."}</small></div></div> : null}
       {order ? (
         <section className="table-order-detail">
           <div className="panel-head">
@@ -1754,6 +1843,7 @@ function AdminTableDetails({ table, order, data, close, refresh, toast, user }) 
                 <Wallet size={14} /> Pay bill
               </button>
             ) : null}
+            <DeleteGroupButton order={order} refresh={refresh} toast={toast}/>
           </div>
         </section>
       ) : (
@@ -1882,7 +1972,7 @@ function OperationsCalendar({ orders, kicker, title, sub, label, onSelect, actio
           open = daily.filter((order) => !["completed","cancelled"].includes(order.status)).length, isToday = key === dateKey(today), weekend = index % 7 === 0 || index % 7 === 6;
         return <button key={key} className={`${daily.length ? "has-activity" : ""} ${isToday ? "is-today" : ""} ${weekend ? "weekend" : ""}`} onClick={() => onSelect(key)}>
           <header><b>{day}</b><span className="mobile-calendar-weekday">{new Date(year, monthIndex, day).toLocaleDateString("en-IN", {weekday:"short"})}</span><em>{daily.length ? `${daily.length} ${daily.length === 1 ? "ORDER" : "ORDERS"}` : weekend ? "W/E" : "OPEN"}</em></header>
-          {daily.length ? <div className="order-day-data"><strong className="bill-amount">{revenue ? money(revenue) : `${daily.length} order${daily.length === 1 ? "" : "s"}`}</strong><small>{paid.length} paid · {open} active</small><p>{daily.slice(0, 3).map((order) => <span key={order.id}>#{order.id}</span>)}</p></div> : <div className="calendar-no-data"><ReceiptText size={19}/><small>No orders</small></div>}
+          {daily.length ? <div className="order-day-data"><strong className="bill-amount">{revenue ? money(revenue) : `${daily.length} order${daily.length === 1 ? "" : "s"}`}</strong><small>{paid.length} paid · {open} active</small><p>{daily.slice(0, 3).map((order) => <span key={order.id}>#{billNumber(order)}</span>)}</p></div> : <div className="calendar-no-data"><ReceiptText size={19}/><small>No orders</small></div>}
         </button>;
       })}</div>
       <footer><span><i className="activity"/> Orders recorded</span><span><i className="today"/> Today</span><span><i/> No orders</span></footer>
@@ -1892,14 +1982,14 @@ function OperationsCalendar({ orders, kicker, title, sub, label, onSelect, actio
 function DailyOrderCards({ orders, data }) {
   const [receipt, setReceipt] = useState(null), [query, setQuery] = useState(""), [filter, setFilter] = useState("all");
   const needle = query.trim().toLowerCase(), kindOf = (order) => order.status === "cancelled" ? "cancelled" : order.paymentStatus === "paid" ? "paid" : "open";
-  const visible = orders.filter((order) => (filter === "all" || kindOf(order) === filter) && (!needle || `#${order.id} ${order.guestName || ""} ${order.waiter || ""} ${order.orderType === "parcel" ? "parcel" : `table ${data.tables.find((t) => t.id === order.tableId)?.number || ""}`} ${order.items.map((line) => data.menu.find((m) => m.id === line.menuId)?.name || "").join(" ")}`.toLowerCase().includes(needle)));
+  const visible = orders.filter((order) => (filter === "all" || kindOf(order) === filter) && (!needle || `#${billNumber(order)} #${order.id} ${order.guestName || ""} ${order.waiter || ""} ${order.orderType === "parcel" ? "parcel" : `table ${data.tables.find((t) => t.id === order.tableId)?.number || ""}`} ${order.items.map((line) => data.menu.find((m) => m.id === line.menuId)?.name || "").join(" ")}`.toLowerCase().includes(needle)));
   return <>
     {orders.length ? <div className="list-toolbar"><SearchField value={query} onChange={setQuery} label="Search order, guest, table or dish"/><div className="category-row" role="group" aria-label="Filter orders">{[["all","All"],["open","Open"],["paid","Paid"],["cancelled","Cancelled"]].map(([id,label]) => <button type="button" key={id} className={filter === id ? "active" : ""} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label} <b>{id === "all" ? orders.length : orders.filter((order) => kindOf(order) === id).length}</b></button>)}</div></div> : null}
     {orders.length && !visible.length ? <div className="empty-state"><Search/><h3>No matching orders</h3><p>Clear the search or choose another filter.</p></div> : null}
     <div className="daily-order-grid">{visible.map((order) => {
       const table = data.tables.find((item) => item.id === order.tableId), bill = calculateBill(order, data), itemCount = order.items.reduce((sum, item) => sum + item.qty, 0);
       return <article className={`order-history-card ${order.status}`} key={order.id}>
-        <header><div><span>{order.orderType === "parcel" ? "PARCEL" : `TABLE ${table?.number || "—"}`}</span><h2>#{order.id}</h2></div><Status status={order.paymentStatus === "paid" ? "paid" : order.status}/></header>
+        <header><div><span>{order.orderType === "parcel" ? "PARCEL" : `TABLE ${table?.number || "—"}`}{order.orderType !== "parcel" && hasParcel(order) ? <em className="parcel-tag">PARCEL</em> : null}</span><h2>#{billNumber(order)}</h2></div><Status status={order.paymentStatus === "paid" ? "paid" : order.status}/></header>
         <h3>{order.guestName || "Walk-in Guest"}</h3><p>{order.waiter || "Admin"} · {new Date(order.createdAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}</p>
         <div className="order-history-items">{order.items.map((item, index) => <span key={`${item.menuId}-${index}`}><b>{item.qty}×</b> {data.menu.find((food) => food.id === item.menuId)?.name || "Menu item"}</span>)}</div>
         <footer><span>{itemCount} items</span><strong className="bill-amount">{money(order.total || bill.total)}</strong></footer>
@@ -1949,7 +2039,7 @@ function FoodManager({ data, refresh, toast }) {
         sub="Upload food photography to the Byteberrytech MinIO library."
       />
       <div className="food-grid">
-        {data.menu.map((item) => (
+        {liveMenu(data.menu).map((item) => (
           <article className="food-card" key={item.id}>
             <div className="food-photo">
               {item.imageUrl ? (
@@ -1989,10 +2079,24 @@ function MenuManager({ data, refresh, toast }) {
     [uploading, setUploading] = useState(null),
     [query, setQuery] = useState(""),
     [category, setCategory] = useState("All");
-  const scoped = data.menu.filter((i) =>
+  const scoped = liveMenu(data.menu).filter((i) =>
     tab === "combos" ? i.isCombo : !i.isCombo,
   ), categories = ["All", ...new Set(scoped.map((i) => i.category).filter(Boolean))], needle = query.trim().toLowerCase();
   const list = scoped.filter((i) => (category === "All" || i.category === category) && (!needle || `${i.name} ${i.category} ${i.description || ""}`.toLowerCase().includes(needle)));
+  const [removing, setRemoving] = useState(null);
+  async function removeCombo(item) {
+    if (!(await confirmAction({title:`Delete ${item.name}?`,message:"The combo is removed from the menu and can no longer be ordered. Past bills keep showing it.",confirmLabel:"Delete combo"}))) return;
+    setRemoving(item.id);
+    try {
+      const result = await api(`/combos/${item.id}`, { method: "DELETE" });
+      await refresh();
+      toast(result?.archived ? `${item.name} removed from the menu · kept on past bills` : `${item.name} deleted`);
+    } catch (e) {
+      toast(e.message, "error");
+    } finally {
+      setRemoving(null);
+    }
+  }
   async function upload(item, file) {
     if (!file) return;
     setUploading(item.id);
@@ -2033,13 +2137,13 @@ function MenuManager({ data, refresh, toast }) {
           className={tab === "dishes" ? "active" : ""}
           onClick={() => { setTab("dishes"); setCategory("All"); }}
         >
-          Dishes & Juices <b>{data.menu.filter((i) => !i.isCombo).length}</b>
+          Dishes & Juices <b>{liveMenu(data.menu).filter((i) => !i.isCombo).length}</b>
         </button>
         <button
           className={tab === "combos" ? "active" : ""}
           onClick={() => { setTab("combos"); setCategory("All"); }}
         >
-          Combo Offers <b>{data.menu.filter((i) => i.isCombo).length}</b>
+          Combo Offers <b>{liveMenu(data.menu).filter((i) => i.isCombo).length}</b>
         </button>
       </div>
       <div className="list-toolbar"><SearchField value={query} onChange={setQuery} label={tab === "combos" ? "Search combos" : "Search dishes and juices"}/>{categories.length > 2 ? <div className="category-row" role="group" aria-label="Filter by category">{categories.map((name) => <button type="button" key={name} className={category === name ? "active" : ""} aria-pressed={category === name} onClick={() => setCategory(name)}>{name}</button>)}</div> : null}</div>
@@ -2087,6 +2191,7 @@ function MenuManager({ data, refresh, toast }) {
                     onChange={(e) => upload(item, e.target.files[0])}
                   />
                 </label>
+                {item.isCombo ? <button type="button" className="danger-text combo-delete" disabled={removing === item.id} onClick={() => removeCombo(item)} aria-label={`Delete combo ${item.name}`}><Trash2 size={14}/> {removing === item.id ? "Deleting…" : "Delete"}</button> : null}
               </div>
             </div>
           </article>
@@ -2337,8 +2442,8 @@ const paymentLabel = (o) => o?.paymentMethod === "Split" && Array.isArray(o.paym
 /** [method, amount] pairs, so reports count each part of a split under its own method. */
 const paymentParts = (o) => o.paymentMethod === "Split" && Array.isArray(o.paymentSplit) ? o.paymentSplit.map((p) => [p.method, Number(p.amount)]) : [[o.paymentMethod || "Unspecified", Number(o.total || 0)]];
 /** Part Cash, part Card / UPI. Type either amount; the other fills in so the two always add up to the bill. */
-function SplitPayment({ total, disabled, busy, onPay }) {
-  const [open, setOpen] = useState(false), [side, setSide] = useState("cash"), [text, setText] = useState("");
+function SplitPayment({ total, disabled, busy, onPay, startOpen = false, actionPrefix = "Record", onBack }) {
+  const [open, setOpen] = useState(startOpen), [side, setSide] = useState("cash"), [text, setText] = useState("");
   const totalCents = Math.round(Number(total || 0) * 100), typed = Number(text);
   const typedOk = text.trim() !== "" && Number.isFinite(typed) && Math.abs(Math.round(typed * 100) - typed * 100) < 1e-6;
   const typedCents = typedOk ? Math.round(typed * 100) : NaN,
@@ -2368,9 +2473,9 @@ function SplitPayment({ total, disabled, busy, onPay }) {
       <div className="split-pay-fields">{field("cash", "Cash")}{field("card", "Card / UPI")}</div>
       {text.trim() !== "" && !valid && <p className="form-error">Enter an amount between ₹0 and {rupees(total)}, with up to 2 decimals.</p>}
       <button className="primary wide" disabled={!valid || busy || disabled} aria-busy={busy} onClick={() => onPay([{ method: "Cash", amount: cash }, { method: "Card / UPI", amount: card }])}>
-        {busy ? "Recording…" : valid ? `Record Cash ${rupees(cash)} + Card / UPI ${rupees(card)}` : "Record split payment"}
+        {busy ? "Recording…" : actionPrefix === "Record" ? (valid ? `Record Cash ${rupees(cash)} + Card / UPI ${rupees(card)}` : "Record split payment") : valid ? `${actionPrefix} · Cash ${rupees(cash)} + Card / UPI ${rupees(card)}` : `${actionPrefix} · split payment`}
       </button>
-      <button className="ghost wide" disabled={busy} onClick={() => { setOpen(false); setText(""); }}>Back to single payment</button>
+      <button className="ghost wide" disabled={busy} onClick={() => { setText(""); if (onBack) onBack(); else setOpen(false); }}>Back to single payment</button>
     </div>
   );
 }
@@ -2391,7 +2496,7 @@ function ParcelPanel({ data, refresh, user, toast }) {
       });
       await refresh();
       toast(
-        `Parcel #${order.id} completed${order.paymentStatus === "paid" ? " — already paid" : ` by ${Array.isArray(method) ? paymentLabel({ paymentMethod: "Split", paymentSplit: method }) : method}`}${result?.bill?.total !== undefined ? ` · ${money(result.bill.total)}` : ""}`,
+        `Parcel · Bill #${billNumber(order)} completed${order.paymentStatus === "paid" ? " — already paid" : ` by ${Array.isArray(method) ? paymentLabel({ paymentMethod: "Split", paymentSplit: method }) : method}`}${result?.bill?.total !== undefined ? ` · ${money(result.bill.total)}` : ""}`,
       );
       return result;
     } catch (e) {
@@ -2403,11 +2508,11 @@ function ParcelPanel({ data, refresh, user, toast }) {
     try {
       await api(`/orders/${order.id}/mark-paid`, {
         method: "POST",
-        body: JSON.stringify({ paymentMethod: method }),
+        body: JSON.stringify(Array.isArray(method) ? { payments: method } : { paymentMethod: method }),
       });
       await refresh();
       setPrepaying(null);
-      toast(`Parcel #${order.id} marked paid by ${method}`);
+      toast(`Parcel · Bill #${billNumber(order)} marked paid by ${Array.isArray(method) ? paymentLabel({ paymentMethod: "Split", paymentSplit: method }) : method}`);
     } catch (e) {
       toast(e.message, "error");
     }
@@ -2448,7 +2553,7 @@ function ParcelPanel({ data, refresh, user, toast }) {
             <header>
               <div>
                 <span>PARCEL</span>
-                <h2>#{o.id}</h2>
+                <h2>#{billNumber(o)}</h2>
               </div>
               <Status status={o.paymentStatus === "paid" ? "paid" : o.status} />
             </header>
@@ -2517,6 +2622,7 @@ function ParcelPanel({ data, refresh, user, toast }) {
       {prepaying && (
         <ParcelPaymentModal
           order={prepaying}
+          data={data}
           title="Mark parcel as paid"
           copy="Record payment now while the parcel is being prepared."
           action={markPaid}
@@ -2596,7 +2702,7 @@ function ParcelHandoffModal({ order: initialOrder, data, complete, close }) {
           <span className="eyebrow">
             {step === "complete" ? "PARCEL COMPLETED" : "PARCEL HANDOFF"}
           </span>
-          <h2>Parcel #{order.id}</h2>
+          <h2>Parcel · Bill #{billNumber(order)}</h2>
           {order.billNumber ? <p>Bill No #{order.billNumber} · {order.guestName}</p> : <p>{order.guestName}</p>}
         </div>
       </div>
@@ -2654,7 +2760,7 @@ function ParcelHandoffModal({ order: initialOrder, data, complete, close }) {
               <span>PAYMENT COMPLETE</span>
               <h3 className="bill-amount">{money(bill.total)}</h3>
               <p>
-                Parcel #{order.id} · Bill No #{billNumber(order)} was completed by {Array.isArray(paymentMethod) ? paymentLabel({ paymentMethod: "Split", paymentSplit: paymentMethod }) : paymentLabel(order) || paymentMethod}.
+                Parcel · Bill #{billNumber(order)} was completed by {Array.isArray(paymentMethod) ? paymentLabel({ paymentMethod: "Split", paymentSplit: paymentMethod }) : paymentLabel(order) || paymentMethod}.
               </p>
               <button className="primary wide" onClick={openPrinter}>
                 <Printer size={17} /> Print final bill
@@ -2669,12 +2775,13 @@ function ParcelHandoffModal({ order: initialOrder, data, complete, close }) {
     </Modal>
   );
 }
-function ParcelPaymentModal({ order, title, copy, action, close }) {
+function ParcelPaymentModal({ order, data, title, copy, action, close }) {
+  const [busy, setBusy] = useState(false), total = data ? calculateBill(order, data).total : 0;
   return (
     <Modal close={close}>
       <span className="eyebrow">PARCEL PAYMENT</span>
       <h2>
-        {title} #{order.id}
+        {title} · Bill #{billNumber(order)}
       </h2>
       <p>{copy}</p>
       <button
@@ -2696,21 +2803,24 @@ function ParcelPaymentModal({ order, title, copy, action, close }) {
         </span>
         <ArrowRight />
       </button>
+      {data ? <SplitPayment total={total} busy={busy} onPay={async (parts) => { setBusy(true); try { await action(order, parts); } finally { setBusy(false); } }} /> : null}
     </Modal>
   );
 }
 function ParcelBuilder({ data, user, close, refresh, toast }) {
   const [sending, setSending] = useState(false), sendLock = useRef(false);
+  // Packing charge asked right under the bill; 0 means no charge.
+  const [chargeText, setChargeText] = useState("0");
   const [cart, setCart] = useState([]),
     [cat, setCat] = useState("All"),
     [query, setQuery] = useState(""),
     [customer, setCustomer] = useState(""),
     [phone, setPhone] = useState(""),
     [paymentMethod, setPaymentMethod] = useState("");
-  const categories = ["All", ...new Set(data.menu.map((m) => m.category))];
+  const categories = ["All", ...new Set(liveMenu(data.menu).map((m) => m.category))];
   const visibleMenu = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return data.menu.filter((m) => {
+    return liveMenu(data.menu).filter((m) => {
       const matchCat = cat === "All" || m.category === cat;
       const matchQuery =
         !q ||
@@ -2732,8 +2842,9 @@ function ParcelBuilder({ data, user, close, refresh, toast }) {
         .filter((i) => i.qty > 0),
     );
   }
-  async function send() {
-    if (sendLock.current) return;
+  async function send(payments) {
+    if (sendLock.current || !chargeValid) return;
+    const split = Array.isArray(payments);
     sendLock.current = true; setSending(true);
     try {
       await api("/parcels", {
@@ -2743,12 +2854,15 @@ function ParcelBuilder({ data, user, close, refresh, toast }) {
           customerPhone: phone,
           adminName: user.name,
           items: cart,
-          paymentMethod: paymentMethod || null,
+          parcelCharge: chargeValue,
+          ...(split ? { payments } : { paymentMethod: paymentMethod && paymentMethod !== "Split" ? paymentMethod : null }),
         }),
       });
       await refresh();
       toast(
-        paymentMethod
+        split
+          ? `Parcel paid by ${paymentLabel({ paymentMethod: "Split", paymentSplit: payments })} and sent to Chef`
+          : paymentMethod
           ? `Parcel paid by ${paymentMethod} and sent to Chef`
           : "Parcel sent to Chef — payment due at handoff",
       );
@@ -2757,6 +2871,10 @@ function ParcelBuilder({ data, user, close, refresh, toast }) {
       toast(e.message, "error");
     } finally { sendLock.current = false; setSending(false); }
   }
+  const foodTotal = cart.reduce((sum, i) => sum + (data.menu.find((m) => m.id === i.menuId)?.price || 0) * i.qty, 0),
+    chargeValue = chargeText.trim() === "" ? 0 : Number(chargeText),
+    chargeValid = Number.isFinite(chargeValue) && chargeValue >= 0 && chargeValue <= 100000 && Math.round(chargeValue * 100) === chargeValue * 100,
+    grandTotal = Math.round((foodTotal + (chargeValid ? chargeValue : 0)) * 100) / 100;
   return (
     <Modal close={close} wide>
       <span className="eyebrow">NEW PARCEL ORDER</span>
@@ -2867,15 +2985,16 @@ function ParcelBuilder({ data, user, close, refresh, toast }) {
           </div>
           <div className="cart-total">
             <span>Subtotal</span>
-            <b className="bill-amount">
-              {money(
-                cart.reduce(
-                  (s, i) =>
-                    s + data.menu.find((m) => m.id === i.menuId).price * i.qty,
-                  0,
-                ),
-              )}
-            </b>
+            <b className="bill-amount">{money(foodTotal)}</b>
+          </div>
+          <label className="parcel-charge-field">
+            <span>Parcel charge (₹)</span>
+            <input type="number" inputMode="decimal" min="0" max="100000" step="0.01" value={chargeText} disabled={sending} aria-invalid={!chargeValid} onFocus={(event) => event.target.select()} onChange={(event) => setChargeText(event.target.value)}/>
+            <small className={chargeValid ? "" : "form-error"}>{chargeValid ? "Leave 0 for no parcel charge." : "Enter an amount of ₹0 or more, with up to 2 decimals."}</small>
+          </label>
+          <div className="cart-total parcel-grand-total">
+            <span>Total</span>
+            <b className="bill-amount">{money(grandTotal)}</b>
           </div>
           <div className="parcel-payment-choice">
             <small>PAYMENT STATUS</small>
@@ -2897,14 +3016,32 @@ function ParcelBuilder({ data, user, close, refresh, toast }) {
             >
               Card / UPI paid
             </button>
+            <button
+              className={paymentMethod === "Split" ? "selected" : ""}
+              onClick={() => setPaymentMethod("Split")}
+            >
+              Split paid
+            </button>
           </div>
-          <button
-            className="primary wide"
-            disabled={!cart.length || sending}
-            onClick={send}
-          >
-            {sending ? "Sending…" : "Send parcel to kitchen"} <ChefHat size={15} />
-          </button>
+          {paymentMethod === "Split" ? (
+            <SplitPayment
+              total={grandTotal}
+              disabled={!cart.length || !chargeValid}
+              busy={sending}
+              startOpen
+              actionPrefix="Send to kitchen"
+              onBack={() => setPaymentMethod("")}
+              onPay={send}
+            />
+          ) : (
+            <button
+              className="primary wide"
+              disabled={!cart.length || sending || !chargeValid}
+              onClick={() => send()}
+            >
+              {sending ? "Sending…" : "Send parcel to kitchen"} <ChefHat size={15} />
+            </button>
+          )}
         </aside>
       </div>
     </Modal>
@@ -4082,7 +4219,7 @@ function DailyFinanceDetails({
                     {dailyBills.map((order) => (
                       <tr key={order.id}>
                         <td>
-                          <b>#{order.id}</b>
+                          <b>#{billNumber(order)}</b>
                         </td>
                         <td>
                           {order.orderType === "parcel"
@@ -5114,7 +5251,7 @@ function Waiter({ data, refresh, user, logout, toast }) {
     billLock.current = true;
     const number = data.tables.find((t) => t.id === order.tableId)?.number ?? "";
     try {
-      if (kind === "deliver") await markDelivered(order); else await requestBillFor(order);
+      if (kind === "deliver") await markDelivered(order); else if (!(await requestBillFor(order))) return;
       await refresh();
       toast(kind === "deliver" ? `Order delivered to Table ${number}` : `Bill for Table ${number} sent to Admin`);
     } catch (e) {
@@ -5484,7 +5621,18 @@ async function markDelivered(order){
   const pending=[...new Set(order.items.filter(i=>i.handoffStatus==='collected').map(i=>Number(i.batchNo)||1))];
   for(const batchNo of pending)await api(`/orders/${order.id}/batches/${batchNo}/handoff`,{method:'PATCH',body:JSON.stringify({status:'received'})});
 }
-const requestBillFor=(order)=>api(`/orders/${order.id}/request-bill`,{method:'POST',body:'{}'});
+// Before the bill goes to the counter the waiter confirms whether anything must be handed over as a parcel.
+// Returns false when the waiter closes the question without answering (nothing is sent).
+async function requestBillFor(order){
+ let parcel=!!order.items?.some(i=>i.takeaway);
+ if(!parcel){
+  const answer=await chooseAction({title:"Any parcel to take away?",message:"Will the guest take anything home as a parcel? The counter will see this on the bill and hand it over.",icon:<Package size={22}/>,choices:[{label:"No parcel",value:"no"},{label:"Yes, parcel",value:"yes",primary:true}]});
+  if(answer===null)return false;
+  parcel=answer==="yes";
+ }
+ await api(`/orders/${order.id}/request-bill`,{method:'POST',body:JSON.stringify({parcel})});
+ return true;
+}
 function TableSessionHub({table,data,user,close,refresh,toast,adminMode=false,startNew=false}){
  const sessions=activeTableSessions(data,table.id),seats=tableSeats(data,table);
  const [newFirst,setNewFirst]=useState(!!startNew);
@@ -5584,7 +5732,7 @@ function TableOrderDrawer({ table, data, user, close, exit, refresh, toast, onNe
     if (handoffBusy) return;
     setHandoffBusy("bill");
     try {
-      await requestBillFor(order);
+      if (!(await requestBillFor(order))) return;
       await refresh();
       toast(`Bill for Table ${table.number} sent to Admin`);
       leave();
@@ -5600,7 +5748,7 @@ function TableOrderDrawer({ table, data, user, close, exit, refresh, toast, onNe
       <div className="drawer-head">
         <div>
           <span className="eyebrow">TABLE SERVICE</span><button type="button" className="secondary" onClick={close}>All groups</button>{onNewGroup ? <button type="button" className="secondary new-group-btn" onClick={onNewGroup}><Plus size={15}/> New group{freeSeats ? ` · ${freeSeats} free` : ""}</button> : null}
-          <h2>Table {table.number}</h2>{order&&<p>{order.guestName||'Walk-in Guest'} · Group #{order.id} · {order.guestCount||1} guests</p>}
+          <h2>Table {table.number}</h2>{order&&<p>{order.guestName||'Walk-in Guest'} · Bill #{billNumber(order)} · {order.guestCount||1} guests</p>}
           <p>
             {table.area} · {table.seats} seats ·{" "}
             <Status status={table.status} />
@@ -5634,14 +5782,15 @@ function TableOrderDrawer({ table, data, user, close, exit, refresh, toast, onNe
       {(() => {
         const canCancel = order && order.status==='new' && order.paymentStatus!=='paid' && order.items.every(item=>(item.itemStatus||'new')==='new'&&(item.handoffStatus||'pending')==='pending');
         if (!canCancel && !reservation && order) return null;
-        return <details className="table-more"><summary>More options</summary>
-      {canCancel && <button type="button" className="secondary" onClick={()=>requestCancellation()}>{order.items.length===0?"Cancel empty group":"Cancel Order"}</button>}
-      {order?.items.length===0&&<p>No food has been ordered for this group. Created it by mistake? Cancel the empty group. The table becomes available when no other active groups or reservations remain.</p>}
+        const emptyGroup = canCancel && order.items.length === 0;
+        return <>{emptyGroup ? <div className="mistake-group"><p>Opened this table by mistake? Delete the group — no bill number is used and the table frees up.</p><button type="button" className="secondary danger-outline" onClick={()=>requestCancellation()}><Trash2 size={15}/> Delete this group</button></div> : null}
+        <details className="table-more"><summary>More options</summary>
+      {canCancel && !emptyGroup && <button type="button" className="secondary" onClick={()=>requestCancellation()}>Cancel Order</button>}
       {reservation&&<ReservationPanel booking={reservation} table={table} user={user} refresh={refresh} toast={toast}/>}
       {!order&&!table.activeBookingId&&!(reservation?.status==='confirmed'&&reservation.checkInEligible)&&<TableStatusControls table={table} refresh={refresh} toast={toast} />}
-        </details>;
+        </details></>;
       })()}
-      {cancellation&&<Modal close={()=>!cancelBusy&&setCancellation(null)} hideClose={cancelBusy}><h2>{cancellation.item?'Cancel food item?':cancellation.emptyGroup?'Cancel empty group?':`Cancel Order #${cancellation.orderId}?`}</h2><p>{cancellation.emptyGroup?'This closes only this empty group. Other groups and reservations will remain unchanged.':cancellation.item?'This removes the selected item from this round.':'This cancels all items in this order.'} Preparation must not have started. Cancellation history will be retained.</p><label>Reason (optional)<textarea maxLength={500} value={cancellation.reason} disabled={cancelBusy} onChange={e=>setCancellation({...cancellation,reason:e.target.value})}/></label>{cancelError&&<p className="form-error" role="alert">{cancelError}</p>}<div className="service-handoff-actions"><button type="button" className="secondary" disabled={cancelBusy} onClick={()=>setCancellation(null)}>{cancellation.emptyGroup?"Keep group":"Keep order"}</button><button type="button" className="primary" disabled={cancelBusy} onClick={confirmCancellation}>{cancelBusy?'Cancelling…':'Confirm cancellation'}</button></div></Modal>}
+      {cancellation&&<Modal close={()=>!cancelBusy&&setCancellation(null)} hideClose={cancelBusy}><h2>{cancellation.item?'Cancel food item?':cancellation.emptyGroup?'Delete this group?':`Cancel Order #${cancellation.orderId}?`}</h2><p>{cancellation.emptyGroup?'This closes only this empty group. Other groups and reservations will remain unchanged.':cancellation.item?'This removes the selected item from this round.':'This cancels all items in this order.'} Preparation must not have started. Cancellation history will be retained.</p><label>Reason (optional)<textarea maxLength={500} value={cancellation.reason} disabled={cancelBusy} onChange={e=>setCancellation({...cancellation,reason:e.target.value})}/></label>{cancelError&&<p className="form-error" role="alert">{cancelError}</p>}<div className="service-handoff-actions"><button type="button" className="secondary" disabled={cancelBusy} onClick={()=>setCancellation(null)}>{cancellation.emptyGroup?"Keep group":"Keep order"}</button><button type="button" className="primary" disabled={cancelBusy} onClick={confirmCancellation}>{cancelBusy?'Deleting…':cancellation.emptyGroup?'Delete group':'Confirm cancellation'}</button></div></Modal>}
       {(() => {
         const isNewOrder = (order?.status || "new") === "new";
         if (!isNewOrder) return null;
@@ -5755,7 +5904,7 @@ function WaiterOrderRounds({ order, data, table, busy, confirmRoundReceived, add
       const rawItems = order.items.filter((item) => (Number(item.batchNo) || 1) === batchNo);
       const items = [];
       for (const it of rawItems) {
-        const found = items.find((x) => x.menuId === it.menuId);
+        const found = items.find((x) => x.menuId === it.menuId && !!x.takeaway === !!it.takeaway);
         if (found) {
           found.qty = (Number(found.qty) || 0) + (Number(it.qty) || 0);
           if (it.note && !found.note?.includes(it.note)) {
@@ -5781,7 +5930,7 @@ function WaiterOrderRounds({ order, data, table, busy, confirmRoundReceived, add
   return (
     <section className="waiter-order-rounds">
       <header>
-        <div><span className="eyebrow">TABLE ORDER HISTORY</span><h3>Order #{order.id}</h3></div>
+        <div><span className="eyebrow">TABLE ORDER HISTORY</span><h3>Bill #{billNumber(order)}</h3></div>
         <div className="waiter-history-header-side">
           <small>{batches.length} separate kitchen round{batches.length === 1 ? "" : "s"}</small>
           <button type="button" className="waiter-add-items-btn" onClick={() => addOrder(batches[0]?.status === "new" ? (batches[0]?.batchNo || 1) : (batches.length + 1))}>
@@ -5933,10 +6082,10 @@ function OrderBuilder({ table, data, user, existing, targetBatchNo = null, refre
     [sending, setSending] = useState(false);
   useEffect(() => { if (cart.length) orderDrafts.set(draftKey, cart); else orderDrafts.delete(draftKey); }, [cart, draftKey]);
   const cartCount = cart.reduce((sum, line) => sum + line.qty, 0), cartTotal = cart.reduce((sum, line) => sum + (data.menu.find((m) => m.id === line.menuId)?.price || 0) * line.qty, 0);
-  const categories = ["All", ...new Set(data.menu.map((m) => m.category))];
+  const categories = ["All", ...new Set(liveMenu(data.menu).map((m) => m.category))];
   const visibleMenu = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return data.menu.filter((m) => {
+    return liveMenu(data.menu).filter((m) => {
       const matchCat = cat === "All" || m.category === cat;
       const matchQuery =
         !q ||
@@ -5957,6 +6106,10 @@ function OrderBuilder({ table, data, user, existing, targetBatchNo = null, refre
         .map((i) => (i.menuId === id ? { ...i, qty: i.qty + d } : i))
         .filter((i) => i.qty > 0),
     );
+  }
+  // A dine-in guest can take an item home: it is packed, tagged PARCEL for the kitchen, and stays on this bill.
+  function toggleParcel(id) {
+    setCart((c) => c.map((i) => (i.menuId === id ? { ...i, takeaway: !i.takeaway } : i)));
   }
   async function send() {
     if (!cart.length || roundLocked || sendLock.current) return;
@@ -6109,12 +6262,15 @@ function OrderBuilder({ table, data, user, existing, targetBatchNo = null, refre
             cart.map((i) => {
               const m = data.menu.find((x) => x.id === i.menuId);
               const alreadyInRound = existing?.items?.find(
-                (ex) => (Number(ex.batchNo) || 1) === chosenBatch && ex.menuId === i.menuId
+                (ex) => (Number(ex.batchNo) || 1) === chosenBatch && ex.menuId === i.menuId && !!ex.takeaway === !!i.takeaway
               );
               return (
-                <div key={i.menuId}>
+                <div key={i.menuId} className={i.takeaway ? "cart-line-parcel" : undefined}>
                   <div>
                     <b>{m.name}</b>
+                    <button type="button" className="parcel-toggle" aria-pressed={!!i.takeaway} onClick={() => toggleParcel(i.menuId)} title="Pack this item for the guest to take away">
+                      <Package size={12}/> {i.takeaway ? "Parcel" : "Dine-in"}
+                    </button>
                     <small>
                       {money(m.price)} each
                       {alreadyInRound ? ` · (${alreadyInRound.qty} currently in Round ${chosenBatch})` : ""}
@@ -6174,6 +6330,10 @@ function OrderBuilder({ table, data, user, existing, targetBatchNo = null, refre
     </div>
   );
 }
+/** True when the waiter said the guest takes a parcel, or any item was marked Parcel. */
+const hasParcel = (order) => !!order && (!!order.parcelRequested || !!order.items?.some((i) => i.takeaway));
+/** Dishes and combos that can still be shown or ordered; archived combos stay only for old bills. */
+const liveMenu = (menu) => menu.filter((item) => !item.archivedAt);
 function calculateBill(order, data) {
   if (!order) return null;
   const items = order.items.map((i) => ({
@@ -6188,8 +6348,8 @@ function calculateBill(order, data) {
     cgst = 0,
     // service = (subtotal * data.settings.serviceCharge) / 100,
     service = 0,
-    // Parcel orders only; dine-in bills never carry it.
-    parcelCharges = order.orderType === "parcel" ? Number(order.parcelCharges) || 0 : 0;
+    // Parcel orders, or dine-in orders with items packed to take away.
+    parcelCharges = order.orderType === "parcel" || order.items.some((i) => i.takeaway) ? Number(order.parcelCharges) || 0 : 0;
   return { items, subtotal, tax, cgst, service, parcelCharges, total: Math.round((subtotal + parcelCharges) * 100) / 100 };
 }
 function billNumber(order) {
@@ -6210,10 +6370,7 @@ function Bill({ table, order, data, refresh, toast, close }) {
   async function requestBill() {
     setSending(true);
     try {
-      await api(`/orders/${order.id}/request-bill`, {
-        method: "POST",
-        body: "{}",
-      });
+      if (!(await requestBillFor(order))) return;
       await refresh();
       toast(`Bill for Table ${table.number} sent to Admin`);
       close();
@@ -6268,18 +6425,51 @@ function Bill({ table, order, data, refresh, toast, close }) {
     </div>
   );
 }
-function AdminBillPopup({ order, table, data, refresh, toast, close }) {
+/** Admin-only: removes an unpaid group opened or billed by mistake. The reason is kept in the cancellation history. */
+function DeleteGroupButton({ order, refresh, toast, onDone, label = "Delete group" }) {
+  const [open, setOpen] = useState(false), [reason, setReason] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  async function remove() {
+    if (reason.trim().length < 3) { setError("Enter a short reason, e.g. “table opened by mistake”."); return; }
+    setBusy(true); setError("");
+    try {
+      await api(`/orders/${order.id}/cancel`, { method: "POST", body: JSON.stringify({ reason: reason.trim(), adminOverride: true }) });
+      await refresh();
+      toast(`Bill #${billNumber(order)} deleted · its number is free for the next bill`);
+      setOpen(false); onDone?.();
+    } catch (e) { setError(e.message || "Unable to delete. Please try again."); } finally { setBusy(false); }
+  }
+  if (order.paymentStatus === "paid" || ["completed", "cancelled"].includes(order.status)) return null;
+  return <>
+    <button type="button" className="secondary danger-outline delete-group-btn" onClick={() => { setOpen(true); setReason(""); setError(""); }}><Trash2 size={14}/> {label}</button>
+    {open ? <Modal close={() => !busy && setOpen(false)} hideClose={busy} className="confirm-dialog">
+      <span className="confirm-icon"><AlertTriangle size={22}/></span>
+      <h2>Delete bill #{billNumber(order)}?</h2>
+      <p>The order and its unpaid bill are removed, the kitchen stops seeing it, and the next bill reuses this bill number. Paid bills can never be deleted.</p>
+      <label>Reason<textarea maxLength={500} value={reason} disabled={busy} autoFocus onChange={(e) => setReason(e.target.value)} placeholder="e.g. Table opened by mistake"/></label>
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      <div className="confirm-actions"><button type="button" className="secondary" disabled={busy} onClick={() => setOpen(false)}>Keep it</button><button type="button" className="danger" disabled={busy} onClick={remove}>{busy ? "Deleting…" : "Delete group"}</button></div>
+    </Modal> : null}
+  </>;
+}
+function AdminBillPopup({ order: baseOrder, table, data, refresh, toast, close }) {
+  const hasParcel = baseOrder.items.some((i) => i.takeaway) || !!baseOrder.parcelRequested,
+    [chargeText, setChargeText] = useState(String(Number(baseOrder.parcelCharges) || 0)),
+    chargeValue = chargeText.trim() === "" ? 0 : Number(chargeText),
+    chargeValid = !hasParcel || (Number.isFinite(chargeValue) && chargeValue >= 0 && chargeValue <= 100000 && Math.round(chargeValue * 100) === chargeValue * 100),
+    order = hasParcel ? { ...baseOrder, parcelCharges: chargeValid ? chargeValue : Number(baseOrder.parcelCharges) || 0 } : baseOrder,
+    parcelCount = baseOrder.items.filter((i) => i.takeaway).reduce((sum, i) => sum + Number(i.qty || 0), 0);
   const bill = useMemo(() => calculateBill(order, data), [order, data]),
     [paying, setPaying] = useState(false);
   async function finish(method) {
+    if (!chargeValid) return;
     setPaying(true);
     try {
       await api(`/orders/${order.id}/finalize`, {
         method: "POST",
-        body: JSON.stringify(Array.isArray(method) ? { payments: method } : { paymentMethod: method }),
+        body: JSON.stringify({ ...(Array.isArray(method) ? { payments: method } : { paymentMethod: method }), ...(hasParcel ? { parcelCharge: chargeValue } : {}) }),
       });
       await refresh();
-      toast(`Group #${order.id} payment completed by ${Array.isArray(method) ? paymentLabel({ paymentMethod: "Split", paymentSplit: method }) : method}`);
+      toast(`Bill #${billNumber(order)} payment completed by ${Array.isArray(method) ? paymentLabel({ paymentMethod: "Split", paymentSplit: method }) : method}`);
       close();
     } catch (e) {
       toast(e.message, "error");
@@ -6295,7 +6485,7 @@ function AdminBillPopup({ order, table, data, refresh, toast, close }) {
         </span>
         <div>
           <b>Payment requested</b>
-          <small>Table {table?.number} · Group #{order.id} · {order.guestName || "Walk-in Guest"}</small>
+          <small>Table {table?.number} · Bill #{billNumber(order)} · {order.guestName || "Walk-in Guest"}</small>
         </div>
       </div>
       <div className="bill-layout">
@@ -6306,13 +6496,19 @@ function AdminBillPopup({ order, table, data, refresh, toast, close }) {
             TABLE <b>{table?.number}</b>
           </div>
           <h2 className="bill-amount">{money(bill.total)}</h2>
+          {hasParcel ? <div className="takeaway-banner" role="status"><Package size={20}/><div><b>Takeaway — hand over the parcel</b><small>{parcelCount ? `${parcelCount} item${parcelCount === 1 ? "" : "s"} packed to take away` : "The waiter says this guest has a parcel to collect."}</small></div></div> : null}
+          {hasParcel ? <label className="parcel-charge-field">
+            <span>Parcel charge (₹)</span>
+            <input type="number" inputMode="decimal" min="0" max="100000" step="0.01" value={chargeText} disabled={paying} aria-invalid={!chargeValid} onChange={(event) => setChargeText(event.target.value)}/>
+            <small className={chargeValid ? "" : "form-error"}>{chargeValid ? (bill.parcelCharges ? `Food ${money(bill.subtotal)} + parcel charge ${money(bill.parcelCharges)}` : "Optional. Leave 0 for no packing charge.") : "Enter an amount of ₹0 or more, with up to 2 decimals."}</small>
+          </label> : null}
           <p>
             Confirm how payment was received. Payment closes this group only.
             Other active groups remain at the table.
           </p>
           <button
             className="pay-card"
-            disabled={paying}
+            disabled={paying || !chargeValid}
             onClick={() => finish("Card / UPI")}
           >
             <CreditCard />
@@ -6324,7 +6520,7 @@ function AdminBillPopup({ order, table, data, refresh, toast, close }) {
           </button>
           <button
             className="pay-card"
-            disabled={paying}
+            disabled={paying || !chargeValid}
             onClick={() => finish("Cash")}
           >
             <Banknote />
@@ -6334,7 +6530,8 @@ function AdminBillPopup({ order, table, data, refresh, toast, close }) {
             </span>
             <ArrowRight />
           </button>
-          <SplitPayment total={bill.total} disabled={paying} busy={paying} onPay={finish} />
+          <SplitPayment total={bill.total} disabled={paying || !chargeValid} busy={paying} onPay={finish} />
+          <DeleteGroupButton order={baseOrder} refresh={refresh} toast={toast} onDone={close} label="Delete this bill (opened by mistake)"/>
         </div>
       </div>
     </Modal>
@@ -6809,14 +7006,14 @@ function KitchenTicket({ order, data, status, collect, departmentLabel = "food i
     <>
       <article className={`kds-ticket ${order.status} ${urgency} ${isParcel ? "parcel" : ""}`}>
         <button type="button" className={`chef-order-summary ${order.status} ${isParcel ? "parcel" : ""}`} onClick={() => setExpanded(true)}>
-          <span className="chef-summary-table">{isParcel ? "PARCEL" : "TABLE"}<b>{isParcel ? `#${order.id}` : table?.number}</b></span>
-          <span className="kds-who"><b>#{order.id} · Round {order.batchNo}</b><small>{order.guestName}{isParcel ? "" : ` · ${order.guestCount||1} guest${(order.guestCount||1)===1?"":"s"}`}</small></span>
+          <span className="chef-summary-table">{isParcel ? "PARCEL" : "TABLE"}<b>{isParcel ? `#${billNumber(order)}` : table?.number}</b></span>
+          <span className="kds-who"><b>Bill #{billNumber(order)} · Round {order.batchNo}</b><small>{order.guestName}{isParcel ? "" : ` · ${order.guestCount||1} guest${(order.guestCount||1)===1?"":"s"}`}</small></span>
           <span className="kds-timer"><Clock3 size={15}/>{waited < 1 ? "Now" : `${waited} min`}{urgency === "late" ? <em>Late</em> : null}</span>
           <Status status={order.status}/>
         </button>
         <ul className="kds-items">{order.items.map((line, index) => {
           const dish = data.menu.find((m) => m.id === line.menuId);
-          return <li key={`${line.menuId}-${index}`} className={line.itemStatus || "new"}><b>{line.qty}</b><span>{dish?.name || "Menu item"}{dish?.isCombo ? <small>{dish.components.map((c) => `${c.quantity}× ${c.name}`).join(" + ")}</small> : null}{line.note ? <small className="kds-note">{line.note}</small> : null}</span>{line.itemStatus === "ready" ? <CheckCircle2 size={18} aria-label="Ready"/> : null}</li>;
+          return <li key={`${line.menuId}-${index}`} className={line.itemStatus || "new"}><b>{line.qty}</b><span>{dish?.name || "Menu item"}{line.takeaway ? <em className="parcel-tag">PARCEL</em> : null}{dish?.isCombo ? <small>{dish.components.map((c) => `${c.quantity}× ${c.name}`).join(" + ")}</small> : null}{line.note ? <small className="kds-note">{line.note}</small> : null}</span>{line.itemStatus === "ready" ? <CheckCircle2 size={18} aria-label="Ready"/> : null}</li>;
         })}</ul>
         {actionError && !expanded ? <p className="form-error" role="alert">{actionError}</p> : null}
         <footer>{nextStep ? <button type="button" className={`kds-action ${nextStep[0]}`} disabled={actionBusy} aria-label={`${nextStep[1]}: order ${order.id} round ${order.batchNo}`} onClick={() => advance(nextStep[0])}>{actionBusy ? "Updating…" : nextStep[1]}</button> : null}<button type="button" className="kds-details" aria-label={`Open details for order ${order.id} round ${order.batchNo}`} onClick={() => setExpanded(true)}>Details</button></footer>
@@ -6825,7 +7022,7 @@ function KitchenTicket({ order, data, status, collect, departmentLabel = "food i
         <Modal close={() => setExpanded(false)} closeLeft className="chef-ticket-modal">
           <div className="chef-detail-head">
             <span className={isParcel ? "parcel-label" : "chef-table-number"}>{isParcel ? "PARCEL ORDER" : <>TABLE <b>{table?.number}</b></>}</span>
-            <div><small>ORDER / KITCHEN ROUND</small><h2>#{order.id} · {order.batchNo}</h2></div>
+            <div><small>ORDER / KITCHEN ROUND</small><h2>#{billNumber(order)} · {order.batchNo}</h2></div>
             <div><small>ELAPSED TIME</small><b><Clock3 size={14}/>{elapsed(order.createdAt)}</b></div>
             <Status status={order.status}/>
           </div>
@@ -6839,7 +7036,7 @@ function KitchenTicket({ order, data, status, collect, departmentLabel = "food i
             {(() => {
               const consolidatedItems = [];
               for (const it of order.items) {
-                const found = consolidatedItems.find((x) => x.menuId === it.menuId);
+                const found = consolidatedItems.find((x) => x.menuId === it.menuId && !!x.takeaway === !!it.takeaway);
                 if (found) {
                   found.qty = (Number(found.qty) || 0) + (Number(it.qty) || 0);
                   if (it.note && !found.note?.includes(it.note)) {
@@ -6858,7 +7055,7 @@ function KitchenTicket({ order, data, status, collect, departmentLabel = "food i
                 const canMarkUnavailable = isNew;
                 return <div className={`chef-food-line ${isUnavailable ? "dish-out" : ""}`} key={`${i.menuId}-${index}`}>
                   <span className="chef-food-name">
-                    {m?.name}
+                    {m?.name}{i.takeaway ? <em className="parcel-tag">PARCEL</em> : null}
                     <small>{m?.isCombo?m.components.map((c)=>c.quantity+"× "+c.name).join(" + "):i.note}</small>
                   </span>
                   <strong className="chef-food-quantity"><small>QTY</small>{i.qty}</strong>

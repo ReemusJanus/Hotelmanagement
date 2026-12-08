@@ -13,6 +13,7 @@ router.post('/public/resolve-login', asyncRoute(masterController.resolveLogin));
 router.post('/public/onboarding-status', asyncRoute(masterController.onboardingStatus));
 router.post('/public/complete-registration', asyncRoute(masterController.completeRegistration));
 router.post('/login', asyncRoute(masterController.postMasterLogin));
+router.post('/master/login', asyncRoute(masterController.postMasterLogin));
 
 // Superadmin protected routes
 router.get('/state', asyncRoute(masterController.getMasterState));
@@ -29,6 +30,7 @@ router.delete('/companies/:id', asyncRoute(masterController.deleteCompany));
 router.patch('/saas-invoices/:id/status', asyncRoute(masterController.updateInvoiceStatus));
 router.patch('/companies/:companyId/users/:userId/pin', asyncRoute(masterController.updateCompanyUserPin));
 router.patch('/master-users/:userId/pin', asyncRoute(masterController.updateMasterUserPin));
+router.patch('/master-users/:userId/login', asyncRoute(masterController.updateMasterUserLogin));
 router.get('/module-pricing', asyncRoute(masterController.getModulePricing));
 router.patch('/module-pricing/:key', asyncRoute(masterController.updateModulePrice));
 router.post('/reports', asyncRoute(masterController.postReport));

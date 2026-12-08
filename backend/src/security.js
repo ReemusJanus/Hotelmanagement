@@ -19,10 +19,10 @@ export function securityHeaders(_req,res,next){
  res.setHeader('Cache-Control','no-store');next();
 }
 // Bounded single-process limiter. No raw PINs, tokens or request bodies are retained.
-export function createAttemptLimiter({limit=30,windowMs=60000,maxKeys=10000,now=Date.now}={}) {
+export function createAttemptLimiter({limit=30,windowMs=60000,maxKeys=10000,now=Date.now,key:keyOf=req=>req.socket?.remoteAddress||req.ip||'unknown'}={}) {
  const entries=new Map();
  return (req,res,next)=>{
-  const time=now(),key=crypto.createHash('sha256').update(String(req.socket?.remoteAddress||req.ip||'unknown')).digest('hex');
+  const time=now(),key=crypto.createHash('sha256').update(String(keyOf(req))).digest('hex');
   if(entries.size>=maxKeys)for(const [id,row]of entries)if(row.reset<=time)entries.delete(id);
   let row=entries.get(key);
   if(!row||row.reset<=time){if(!row&&entries.size>=maxKeys){res.setHeader('Retry-After','60');return res.status(429).json({message:'Too many requests. Please try again shortly.'});}row={count:0,reset:time+windowMs};entries.set(key,row);}
@@ -30,6 +30,8 @@ export function createAttemptLimiter({limit=30,windowMs=60000,maxKeys=10000,now=
   next();
  };
 }
+/** Client address: nginx's X-Real-IP only when the request came through the local proxy; otherwise the socket. */
+export function clientAddress(req){const socket=String(req.socket?.remoteAddress||'');const local=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(socket);const real=String(req.headers?.['x-real-ip']||'').trim();return local&&/^[0-9a-fA-F:.]{3,45}$/.test(real)?real:socket||'unknown';}
 export function safeError(error,_req,res,_next){
  const supplied=Number(error.status||error.statusCode),status=error.code==='LIMIT_FILE_SIZE'?413:Number.isInteger(supplied)&&supplied>=400&&supplied<500?supplied:500;
  if(status===500)console.error(JSON.stringify({event:'request_error',type:error.name||'Error',code:/^[A-Z0-9_]{1,40}$/.test(error.code||'')?error.code:undefined}));

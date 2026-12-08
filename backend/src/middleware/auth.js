@@ -63,13 +63,13 @@ export function getSessionSecret() {
   return process.env.MASTER_SESSION_SECRET || `${pass}:${masterDb}:knockout-session`;
 }
 
-export function issuePortalToken(user) {
+export function issuePortalToken(user, ttlMs = 12 * 60 * 60 * 1000) {
   const sessionSecret = getSessionSecret();
   const payload = encode({
     id: user.id,
     role: user.role,
     companyDatabase: user.companyDatabase,
-    exp: Date.now() + 12 * 60 * 60 * 1000
+    exp: Date.now() + ttlMs
   });
   const signature = crypto.createHmac('sha256', sessionSecret).update(payload).digest('base64url');
   return `${payload}.${signature}`;

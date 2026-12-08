@@ -56,12 +56,17 @@ export async function generatePortalPin() {
 
 export async function billFor(orderId, conn = pool) {
   const [[settings]] = await conn.query('SELECT tax_rate "taxRate",cgst_rate "cgstRate",service_charge "serviceCharge" FROM settings WHERE id=1');
-  const [items] = await conn.query('SELECT oi.menu_id "menuId",oi.quantity qty,oi.note,oi.price,m.name,m.icon,m.image_url "imageUrl" FROM order_items oi JOIN menu_items m ON m.id=oi.menu_id WHERE oi.order_id=?', [orderId]);
-  const [[order]] = await conn.query("SELECT CASE WHEN order_type='parcel' THEN parcel_charge ELSE 0 END \"parcelCharges\" FROM orders WHERE id=?", [orderId]);
+  const [items] = await conn.query('SELECT oi.menu_id "menuId",oi.quantity qty,oi.note,oi.price,oi.takeaway,m.name,m.icon,m.image_url "imageUrl" FROM order_items oi JOIN menu_items m ON m.id=oi.menu_id WHERE oi.order_id=? ORDER BY oi.id', [orderId]);
+  const [[order]] = await conn.query("SELECT CASE WHEN order_type='parcel' OR EXISTS(SELECT 1 FROM order_items t WHERE t.order_id=orders.id AND t.takeaway) OR takeaway_requested THEN parcel_charge ELSE 0 END \"parcelCharges\" FROM orders WHERE id=?", [orderId]);
   const subtotal = items.reduce((s, i) => s + Number(i.price) * i.qty, 0);
   const tax = 0, cgst = 0, service = 0, parcelCharges = Number(order?.parcelCharges || 0);
   // One stored value per order, so retries and reprints can never add the charge twice.
   return { items: items.map(i => ({ ...i, price: Number(i.price) })), subtotal, tax, cgst, service, parcelCharges, total: Math.round((subtotal + parcelCharges) * 100) / 100 };
+}
+
+async function hasTakeawayItems(conn, orderId) {
+  const [[row]] = await conn.query('SELECT (EXISTS(SELECT 1 FROM order_items WHERE order_id=? AND takeaway) OR COALESCE((SELECT takeaway_requested FROM orders WHERE id=?),FALSE)) AS "has"', [orderId, orderId]);
+  return !!row?.has;
 }
 
 /** Parcel charge in rupees: optional, non-negative, at most 2 decimals. Returns null when absent. */
@@ -75,7 +80,7 @@ export function parcelChargeInput(value) {
 async function applyParcelCharge(conn, order, charge) {
   if (charge === null) return;
   const current = Number(order.parcel_charge || 0);
-  if (order.order_type !== 'parcel') { if (charge !== 0) throw Object.assign(new Error('Parcel charge applies only to parcel orders'), { status: 400 }); return; }
+  if (order.order_type !== 'parcel' && !(await hasTakeawayItems(conn, order.id))) { if (charge !== 0) throw Object.assign(new Error('Parcel charge applies only to parcel orders or dine-in orders with parcel items'), { status: 400 }); return; }
   if (order.payment_status === 'paid' || ['completed', 'cancelled'].includes(order.status)) {
     if (charge !== current) throw Object.assign(new Error('The parcel charge cannot be changed after payment'), { status: 409 });
     return;
@@ -92,7 +97,7 @@ export async function setParcelCharge(req, res) {
     await conn.beginTransaction();
     const [[order]] = await conn.query('SELECT id,order_type,status,payment_status,parcel_charge FROM orders WHERE id=? FOR UPDATE', [req.params.id]);
     if (!order) throw Object.assign(new Error('Order not found'), { status: 404 });
-    if (order.order_type !== 'parcel') throw Object.assign(new Error('Parcel charge applies only to parcel orders'), { status: 400 });
+    if (order.order_type !== 'parcel' && !(await hasTakeawayItems(conn, order.id))) throw Object.assign(new Error('Parcel charge applies only to parcel orders or dine-in orders with parcel items'), { status: 400 });
     await applyParcelCharge(conn, order, charge);
     const bill = await billFor(order.id, conn);
     await conn.commit();
@@ -292,19 +297,19 @@ export async function createOrder(req, res) {
     if(!waiter)throw Object.assign(new Error('Active waiter account required'),{status:403});
     const [result] = await conn.query("INSERT INTO orders (table_id,booking_id,guest_name,waiter,status,payment_status,created_at) VALUES (?,?,?,?,'new','unpaid',NOW())", [table.id,bookingId,guestName,waiter.name]);
     for (const item of req.body.items) {
-      const qty = Math.max(1, Number(item.qty) || 1), note = item.note || '';
-      const [[menu]] = await conn.query('SELECT price FROM menu_items WHERE id=? AND available=TRUE', [item.menuId]);
+      const qty = Math.max(1, Number(item.qty) || 1), note = item.note || '', takeaway = item.takeaway === true;
+      const [[menu]] = await conn.query('SELECT price FROM menu_items WHERE id=? AND available=TRUE AND archived_at IS NULL', [item.menuId]);
       if (!menu) throw new Error('Menu item unavailable');
       const [existingLines] = await conn.query(
-        'SELECT id, quantity, note FROM order_items WHERE order_id=? AND menu_id=? AND batch_no=1 ORDER BY id ASC FOR UPDATE',
-        [result.insertId, item.menuId]
+        'SELECT id, quantity, note FROM order_items WHERE order_id=? AND menu_id=? AND batch_no=1 AND takeaway=? ORDER BY id ASC FOR UPDATE',
+        [result.insertId, item.menuId, takeaway]
       );
       if (existingLines.length > 0) {
         const primary = existingLines[0];
         const newQty = Number(primary.quantity) + qty;
         await conn.query('UPDATE order_items SET quantity=? WHERE id=?', [newQty, primary.id]);
       } else {
-        await conn.query('INSERT INTO order_items (order_id,menu_id,quantity,note,price,batch_no) VALUES (?,?,?,?,?,1)', [result.insertId, item.menuId, qty, note, menu.price]);
+        await conn.query('INSERT INTO order_items (order_id,menu_id,quantity,note,price,batch_no,takeaway) VALUES (?,?,?,?,?,1,?)', [result.insertId, item.menuId, qty, note, menu.price, takeaway]);
       }
     }
     await conn.query("UPDATE restaurant_tables SET status='occupied',guest_name=?,booking_time='',order_id=? WHERE id=?", [guestName, result.insertId, table.id]);
@@ -339,14 +344,14 @@ export async function addOrderItems(req, res) {
       throw Object.assign(new Error('Preparation has started. This round cannot be changed; add a new round instead.'), { status: 409 });
     }
     for (const item of req.body.items) {
-      const qty = Math.max(1, Number(item.qty) || 1), note = item.note || '';
-      const [[menu]] = await conn.query('SELECT price FROM menu_items WHERE id=? AND available=TRUE', [item.menuId]);
+      const qty = Math.max(1, Number(item.qty) || 1), note = item.note || '', takeaway = item.takeaway === true;
+      const [[menu]] = await conn.query('SELECT price FROM menu_items WHERE id=? AND available=TRUE AND archived_at IS NULL', [item.menuId]);
       if (!menu) throw Object.assign(new Error('Menu item unavailable'), { status: 400 });
 
       // Check if this menu item already exists in this round (batch)
       const [existingLines] = await conn.query(
-        'SELECT id, quantity, note, production_status FROM order_items WHERE order_id=? AND menu_id=? AND batch_no=? ORDER BY id ASC FOR UPDATE',
-        [order.id, item.menuId, batchNo]
+        'SELECT id, quantity, note, production_status FROM order_items WHERE order_id=? AND menu_id=? AND batch_no=? AND takeaway=? ORDER BY id ASC FOR UPDATE',
+        [order.id, item.menuId, batchNo, takeaway]
       );
 
       if (existingLines.length > 0) {
@@ -368,8 +373,8 @@ export async function addOrderItems(req, res) {
         }
       } else {
         await conn.query(
-          "INSERT INTO order_items (order_id,menu_id,quantity,note,price,batch_no,production_status,handoff_status) VALUES (?,?,?,?,?,?,'new','pending')",
-          [order.id, item.menuId, qty, note, menu.price, batchNo]
+          "INSERT INTO order_items (order_id,menu_id,quantity,note,price,batch_no,production_status,handoff_status,takeaway) VALUES (?,?,?,?,?,?,'new','pending',?)",
+          [order.id, item.menuId, qty, note, menu.price, batchNo, takeaway]
         );
       }
     }
@@ -448,7 +453,9 @@ export async function requestBill(req,res){
  const [[order]]=await conn.query('SELECT id,table_id "tableId",status,payment_status "paymentStatus" FROM orders WHERE id=? FOR UPDATE',[req.params.id]);
  if(!order)throw Object.assign(new Error('Order not found'),{status:404});
  if(order.paymentStatus==='paid'||!['received','served','billing_requested'].includes(order.status))throw Object.assign(new Error('Confirm this group received its order before requesting the bill'),{status:409});
- await conn.query("UPDATE orders SET status='billing_requested' WHERE id=?",[order.id]);const bill=await billFor(order.id,conn);await conn.commit();res.json({ok:true,orderId:order.id,tableId:order.tableId,bill});
+ // The waiter answers "any parcel?" before the bill goes to the counter; items marked parcel always count.
+ const parcel=req.body?.parcel===true||(await hasTakeawayItems(conn,order.id));
+ await conn.query("UPDATE orders SET status='billing_requested',takeaway_requested=? WHERE id=?",[parcel,order.id]);const bill=await billFor(order.id,conn);await conn.commit();res.json({ok:true,orderId:order.id,tableId:order.tableId,bill});
  }catch(e){await conn.rollback();throw e}finally{conn.release()}
 }
 
@@ -471,7 +478,7 @@ function paymentInput(body, total) {
 }
 
 export async function getOrderBill(req, res) {
-  const [[order]] = await pool.query('SELECT o.*,(SELECT COUNT(*) FROM orders daily WHERE DATE(daily.created_at)=DATE(o.created_at) AND daily.id<=o.id) "dailyNumber" FROM orders o WHERE o.id=?', [req.params.id]);
+  const [[order]] = await pool.query('SELECT o.*,o.bill_number "dailyNumber" FROM orders o WHERE o.id=?', [req.params.id]);
   if (!order) return res.status(404).json({ message: 'Order not found' });
   res.json({ ...await billFor(order.id), order });
 }
@@ -513,24 +520,28 @@ export async function finalizeOrder(req, res) {
 export async function createParcel(req, res) {
   if (req.portalSession.role !== 'admin') return res.status(403).json({ message: 'Parcel orders are created by Admin' });
   if (!req.body.items?.length) return res.status(400).json({ message: 'Add at least one food item' });
-  const paymentMethod = req.body.paymentMethod || null;
-  if (paymentMethod && !['Cash', 'Card / UPI'].includes(paymentMethod)) return res.status(400).json({ message: 'Invalid payment method' });
+  // Paid at the counter now (Cash, Card / UPI, or split between the two), or left unpaid for later.
+  const split = Array.isArray(req.body.payments) && req.body.payments.length > 0;
+  const paymentMethod = split ? 'Split' : (req.body.paymentMethod || null);
+  if (!split && paymentMethod && !['Cash', 'Card / UPI'].includes(paymentMethod)) return res.status(400).json({ message: 'Invalid payment method' });
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    const [result] = await conn.query("INSERT INTO orders (table_id,order_type,guest_name,customer_phone,waiter,status,payment_status,payment_method,created_at) VALUES (NULL,'parcel',?,?,?,'new',?,?,NOW())", [String(req.body.customerName || '').trim().slice(0, 120) || 'Parcel Customer', req.body.customerPhone || '', req.body.adminName || 'Admin', paymentMethod ? 'paid' : 'unpaid', paymentMethod]);
+    const [result] = await conn.query("INSERT INTO orders (table_id,order_type,guest_name,customer_phone,waiter,status,payment_status,payment_method,created_at) VALUES (NULL,'parcel',?,?,?,'new','unpaid',NULL,NOW())", [String(req.body.customerName || '').trim().slice(0, 120) || 'Parcel Customer', req.body.customerPhone || '', req.body.adminName || 'Admin']);
     for (const item of req.body.items) {
       const [[menu]] = await conn.query('SELECT price FROM menu_items WHERE id=? AND available=TRUE', [item.menuId]);
       if (!menu) throw new Error('Menu item unavailable');
       await conn.query('INSERT INTO order_items (order_id,menu_id,quantity,note,price) VALUES (?,?,?,?,?)', [result.insertId, item.menuId, item.qty, item.note || '', menu.price]);
     }
-    if (!String(req.body.customerName || '').trim()) await conn.query('UPDATE orders SET guest_name=? WHERE id=?', [`Parcel #${result.insertId}`, result.insertId]);
+    if (!String(req.body.customerName || '').trim()) await conn.query("UPDATE orders SET guest_name='Parcel #'||COALESCE(bill_number::text,id::text) WHERE id=?", [result.insertId]);
     const charge = parcelChargeInput(req.body.parcelCharge);
     if (charge) await conn.query('UPDATE orders SET parcel_charge=? WHERE id=?', [charge, result.insertId]);
     const bill = await billFor(result.insertId, conn);
-    if (paymentMethod) await conn.query('UPDATE orders SET subtotal=?,tax=?,service_charge=?,total=? WHERE id=?', [bill.subtotal, bill.tax, bill.service, bill.total, result.insertId]);
+    // The total is known only now, so the split is checked against it here (two methods, adding up exactly).
+    const payment = paymentMethod ? paymentInput(req.body, bill.total) : null;
+    if (payment) await conn.query("UPDATE orders SET payment_status='paid',payment_method=?,payment_split=?::jsonb,subtotal=?,tax=?,service_charge=?,total=? WHERE id=?", [payment.method, payment.split, bill.subtotal, bill.tax, bill.service, bill.total, result.insertId]);
     await conn.commit();
-    res.status(201).json({ id: result.insertId, paymentStatus: paymentMethod ? 'paid' : 'unpaid', bill });
+    res.status(201).json({ id: result.insertId, paymentStatus: payment ? 'paid' : 'unpaid', paymentMethod: payment?.method || null, paymentSplit: payment?.split ? JSON.parse(payment.split) : null, bill });
   } catch (e) {
     await conn.rollback();
     throw e;
@@ -1007,7 +1018,7 @@ export async function updateMenuItemAvailability(req, res) {
     const [[item]] = await pool.query(`SELECT category,${stationSQL()} FROM menu_items WHERE id=?`, [req.params.id]);
     if (!item || !isJuiceItem(item)) return res.status(403).json({ message: 'Juicer can only update juice availability' });
   }
-  const [result] = await pool.query('UPDATE menu_items SET available=? WHERE id=?', [req.body.available, req.params.id]);
+  const [result] = await pool.query('UPDATE menu_items SET available=? WHERE id=? AND archived_at IS NULL', [req.body.available, req.params.id]);
   if (!result.affectedRows) return res.status(404).json({ message: 'Dish not found' });
   res.json({ ok: true, id: Number(req.params.id), available: req.body.available });
 }
@@ -1041,7 +1052,8 @@ export async function updateCombo(req, res) {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    await conn.query("UPDATE menu_items SET name=?,category='Combo Offers',description=?,price=?,icon=?,available=TRUE,is_combo=TRUE WHERE id=?", [name, description, Number(price), icon, req.params.id]);
+    const [updated] = await conn.query("UPDATE menu_items SET name=?,category='Combo Offers',description=?,price=?,icon=?,available=TRUE,is_combo=TRUE WHERE id=? AND is_combo=TRUE AND archived_at IS NULL", [name, description, Number(price), icon, req.params.id]);
+    if (!updated.affectedRows) throw Object.assign(new Error('Combo not found'), { status: 404 });
     await conn.query('DELETE FROM combo_components WHERE combo_id=?', [req.params.id]);
     for (const component of components) {
       await conn.query('INSERT INTO combo_components (combo_id,menu_id,quantity) VALUES (?,?,?)', [req.params.id, component.menuId, Math.max(1, Number(component.quantity) || 1)]);
@@ -1054,6 +1066,28 @@ export async function updateCombo(req, res) {
   } finally {
     conn.release();
   }
+}
+
+/** Removes a combo. One that appears on past bills is archived instead, so those bills keep its name. */
+export async function deleteCombo(req, res) {
+  if (req.portalSession.role !== 'admin') return res.status(403).json({ message: 'Admin access required' });
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[combo]] = await conn.query('SELECT id,image_object "imageObject" FROM menu_items WHERE id=? AND is_combo=TRUE AND archived_at IS NULL FOR UPDATE', [req.params.id]);
+    if (!combo) throw Object.assign(new Error('Combo not found'), { status: 404 });
+    const [[used]] = await conn.query('SELECT EXISTS(SELECT 1 FROM order_items WHERE menu_id=?) AS "used"', [combo.id]);
+    if (used.used) {
+      await conn.query('UPDATE menu_items SET available=FALSE,archived_at=NOW() WHERE id=?', [combo.id]);
+      await conn.commit();
+      return res.json({ ok: true, archived: true });
+    }
+    await conn.query('DELETE FROM combo_components WHERE combo_id=?', [combo.id]);
+    await conn.query('DELETE FROM menu_items WHERE id=?', [combo.id]);
+    await conn.commit();
+    if (combo.imageObject) await minio.removeObject(bucket, combo.imageObject).catch(() => {});
+    res.json({ ok: true, deleted: true });
+  } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
 }
 
 export async function uploadMenuImage(req, res) {

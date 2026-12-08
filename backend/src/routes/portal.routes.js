@@ -119,6 +119,7 @@ export function createRoleRouter(portalRole, { onMutation = async () => {} } = {
   router.patch('/api/menu/:id/availability', asyncRoute(tenantController.updateMenuItemAvailability));
   router.post('/api/combos', asyncRoute(tenantController.createCombo));
   router.put('/api/combos/:id', asyncRoute(tenantController.updateCombo));
+  router.delete('/api/combos/:id', asyncRoute(tenantController.deleteCombo));
   router.post('/api/menu/:id/image', uploadSingleImage, asyncRoute(tenantController.uploadMenuImage));
   router.delete('/api/menu/:id/image', asyncRoute(tenantController.deleteMenuImage));
   router.post('/api/reports', asyncRoute(tenantController.uploadReport));

@@ -13,7 +13,7 @@ test('PostgreSQL service flows through actual APIs',{skip:!process.env.PG_INTEGR
  const control=new pg.Client({host:process.env.DB_HOST,port:Number(process.env.DB_PORT),user:process.env.DB_USER,password:process.env.DB_PASSWORD,database:process.env.PGDATABASE||'knockout'});
  await control.connect();await control.query(`CREATE DATABASE "${db}"`);
  const children=[];let logs='';const clients=[];
- const env={...process.env,MASTER_SESSION_SECRET:'isolated-test-signing-key-not-for-deployment',PGDATABASE:db,DB_NAME:'knockout',MASTER_DB_NAME:'knockout_master',SEED_DEMO_DATA:'true',MASTER_BOOTSTRAP_PIN:'654321',REDIS_URL:'',STATE_CACHE_TTL_MS:'100',NOTIFICATION_WEBHOOK_URL:'',SMS_WEBHOOK_URL:'',EMAIL_WEBHOOK_URL:''};
+ const env={...process.env,MASTER_SESSION_SECRET:'isolated-test-signing-key-not-for-deployment',PGDATABASE:db,DB_NAME:'knockout',MASTER_DB_NAME:'knockout_master',SEED_DEMO_DATA:'true',MASTER_BOOTSTRAP_PIN:'654321',MASTER_BOOTSTRAP_USERNAME:'master',MASTER_BOOTSTRAP_PASSWORD:'test-master-password-1',REDIS_URL:'',STATE_CACHE_TTL_MS:'100',NOTIFICATION_WEBHOOK_URL:'',SMS_WEBHOOK_URL:'',EMAIL_WEBHOOK_URL:''};
  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  async function launch(){
   const port=56100;
@@ -90,7 +90,7 @@ test('PostgreSQL service flows through actual APIs',{skip:!process.env.PG_INTEGR
   await request('admin',`/supplier-purchases/${purchase.id}/payments`,{method:'POST',body:{amount:1,paymentDate:'2026-10-10'},status:409});
   const waiter=state.users.find(user=>user.role==='waiter');
   await request('waiter',`/attendance/${waiter.id}/check-in`,{method:'POST',body:{},status:201});await request('waiter',`/attendance/${waiter.id}/check-out`,{method:'POST',body:{}});
-  const master=await request('master','/login',{method:'POST',body:{pin:'654321'}});tokens.master=master.accessToken;
+  const master=await request('master','/master/login',{method:'POST',body:{username:'master',password:'test-master-password-1'}});tokens.master=master.accessToken;
   const company=await request('master','/companies',{method:'POST',body:{companyName:'Postgres Test Company',adminName:'Owner',email:'test@example.com'},status:201});
   const login=await request('master','/public/resolve-login',{method:'POST',body:{hotelId:company.hotelId,pin:company.adminPin}});assert(login.accessToken);
   const tenantState=await request('master','/state',{token:login.accessToken});assert.equal(tenantState.settings.hotelName,'Postgres Test Company');assert.equal(tenantState.orders.length,0);

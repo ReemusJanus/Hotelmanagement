@@ -11,7 +11,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 test('tenant UI templates: migration, isolation, authorization, audit, fallback',{skip:!process.env.PG_TEMPLATE_TEST,timeout:120000},async t=>{
  const db=`knockout_tpl_${process.pid}`,port=56117,base={host:process.env.DB_HOST,port:Number(process.env.DB_PORT),user:process.env.DB_USER,password:process.env.DB_PASSWORD};
  const control=new pg.Client({...base,database:process.env.PGDATABASE||'knockout'});await control.connect();await control.query(`CREATE DATABASE "${db}"`);
- const env={...process.env,PORT:String(port),MASTER_SESSION_SECRET:'isolated-test-signing-key-not-for-deployment',PGDATABASE:db,DB_NAME:'knockout',MASTER_DB_NAME:'knockout_master',SEED_DEMO_DATA:'true',MASTER_BOOTSTRAP_PIN:'654321',REDIS_URL:'',STATE_CACHE_TTL_MS:'100',NOTIFICATION_WEBHOOK_URL:'',SMS_WEBHOOK_URL:'',EMAIL_WEBHOOK_URL:''};
+ const env={...process.env,PORT:String(port),MASTER_SESSION_SECRET:'isolated-test-signing-key-not-for-deployment',PGDATABASE:db,DB_NAME:'knockout',MASTER_DB_NAME:'knockout_master',SEED_DEMO_DATA:'true',MASTER_BOOTSTRAP_PIN:'654321',MASTER_BOOTSTRAP_USERNAME:'master',MASTER_BOOTSTRAP_PASSWORD:'test-master-password-1',REDIS_URL:'',STATE_CACHE_TTL_MS:'100',NOTIFICATION_WEBHOOK_URL:'',SMS_WEBHOOK_URL:'',EMAIL_WEBHOOK_URL:''};
  let child,logs='',client;
  const launch=async()=>{child=spawn(process.execPath,['--import','./test/fixtures/cancellation-loader.mjs','src/main.js'],{cwd:root,env});child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);for(let i=0;i<150;i++){try{if((await fetch(`http://127.0.0.1:${port}/api/health`)).ok)return}catch{}await new Promise(r=>setTimeout(r,200))}throw new Error(logs)};
  const stop=async()=>{if(child&&child.exitCode===null){child.kill('SIGTERM');await once(child,'exit')}};
@@ -19,7 +19,7 @@ test('tenant UI templates: migration, isolation, authorization, audit, fallback'
  const login=async(hotelId,pin)=>{const r=await call(null,'/public/resolve-login','POST',{hotelId,pin});assert.equal(r.code,200,JSON.stringify(r.body));return r.body};
  try{
   await launch();client=new pg.Client({...base,database:db});await client.connect();const q=async(s,v)=>(await client.query(s,v)).rows;
-  const master=(await login('','654321')).accessToken;
+  const master=(await call(null,'/master/login','POST',{username:'master',password:'test-master-password-1'})).body.accessToken;assert(master);
   const made=await call(master,'/companies','POST',{companyName:'Second House',adminName:'Maya'});assert.equal(made.code,201,logs.slice(-800));
   await q("UPDATE knockout.users SET pin=lpad(id::text,6,'1')");await q('UPDATE knockout_master.company_users cu SET pin=u.pin FROM knockout.users u JOIN knockout_master.companies c ON c.database_name=\'knockout\' WHERE cu.company_id=c.id AND cu.tenant_user_id=u.id');
   const users=Object.fromEntries((await q('SELECT role,pin FROM knockout.users WHERE active')).map(u=>[u.role,u.pin]));

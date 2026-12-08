@@ -47,7 +47,7 @@ const pad=n=>String(n).padStart(2,'0'),hhmm=d=>`${pad(d.getHours())}:${pad(d.get
    await w.tap(modal(p).getByRole('button',{name:'2 guests',exact:true}));
    const search=modal(p).getByPlaceholder('Search menu items…');await search.waitFor();
    const top=(await search.boundingBox()).y;assert(top<420,`${L}: menu starts at ${top}px, expected near the top`);
-   assert.equal(await modal(p).getByRole('button',{name:'Cancel empty group'}).isVisible(),false,`${L}: cancel should sit under More options`);
+   assert.equal(await modal(p).getByRole('button',{name:'Delete this group'}).isVisible(),true,`${L}: a group opened by mistake can be deleted in plain sight`);
    assert.equal(await modal(p).getByText('+ New Round').count(),0,`${L}: no round picker on a first order`);
    await w.tap(modal(p).getByRole('button',{name:`Add ${menu.name}`}));await w.tap(modal(p).getByRole('button',{name:`Add ${menu.name}`}));
    await w.tap(modal(p).getByRole('button',{name:/^(Submit this order|Send to kitchen)/}).filter({visible:true}).first());
@@ -92,7 +92,7 @@ const pad=n=>String(n).padStart(2,'0'),hhmm=d=>`${pad(d.getHours())}:${pad(d.get
    const emptyCard=p.locator('.table-card').filter({hasText:'T02'});await emptyCard.getByText('No items yet').waitFor();
    assert.equal(await emptyCard.getByText('Live preparation').count(),0);
    await w.tap(emptyCard.locator('.table-card-main'));await w.tap(modal(p).locator('summary',{hasText:'More options'}));
-   await w.tap(modal(p).getByRole('button',{name:'Cancel empty group'}));await w.tap(modal(p).getByRole('button',{name:'Confirm cancellation'}));
+   await w.tap(modal(p).getByRole('button',{name:'Delete this group'}));await w.tap(modal(p).getByRole('button',{name:'Delete group',exact:true}));
    await toast(p,/Group #\d+ cancelled/);await p.locator('.modal').first().waitFor({state:'detached',timeout:5000});
    await p.locator('.table-card').filter({hasText:'T02'}).getByText('Ready for guests').waitFor({timeout:5000});
 
@@ -123,7 +123,7 @@ const pad=n=>String(n).padStart(2,'0'),hhmm=d=>`${pad(d.getHours())}:${pad(d.get
     taps[`${L} reserved check-in to menu`]=w.count();
     const [seated]=await q(`SELECT o.guest_count,o.guest_name,o.booking_id,b.status FROM ${S}.orders o JOIN ${S}.bookings b ON b.id=o.booking_id WHERE o.table_id=5 AND o.status='new' ORDER BY o.id DESC LIMIT 1`);
     assert.deepEqual([seated.guest_count,seated.guest_name,seated.status],[2,'Tap Arrival','seated']);
-    await w.tap(modal(p).locator('summary',{hasText:'More options'}));await w.tap(modal(p).getByRole('button',{name:'Cancel empty group'}));await w.tap(modal(p).getByRole('button',{name:'Confirm cancellation'}));
+    await w.tap(modal(p).getByRole('button',{name:'Delete this group'}));await w.tap(modal(p).getByRole('button',{name:'Delete group',exact:true}));
     await toast(p,/cancelled/);const [t5]=await q(`SELECT status,active_booking_id FROM ${S}.restaurant_tables WHERE id=5`);assert.deepEqual([t5.status,t5.active_booking_id],['available',null]);
     const [b]=await q(`SELECT status FROM ${S}.bookings WHERE id=$1`,[made.body.id]);assert.equal(b.status,'cancelled');
    }

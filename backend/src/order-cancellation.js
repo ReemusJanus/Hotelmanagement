@@ -31,14 +31,20 @@ async function cancel(req,res,wholeOrder){
   const [lines]=await conn.query('SELECT oi.*,m.name FROM order_items oi JOIN menu_items m ON m.id=oi.menu_id WHERE oi.order_id=? ORDER BY oi.id FOR UPDATE OF oi',[id]);
   if(req.body?.emptyOnly===true&&lines.length)fail('This group now has food orders. Refresh and review the orders before cancelling.');
   const selected=wholeOrder?lines:lines.filter(x=>Number(x.menu_id)===menuId&&(batch===null||Number(x.batch_no)===batch));
-  assertCancellable(order,lines,selected,wholeOrder);
+  // Admin can delete a whole group opened or billed by mistake at any stage before payment; a reason is kept on record.
+  const override=wholeOrder&&req.portalSession.role==='admin'&&req.body?.adminOverride===true;
+  if(override){
+   if(reason.trim().length<3)fail('Enter a reason for deleting this group',400);
+   if(order.payment_status==='paid'||order.status==='completed')fail('Paid bills cannot be deleted.');
+  }else assertCancellable(order,lines,selected,wholeOrder);
   const fullyCancelled=selected.length===lines.length;
   // Snapshot prices/quantities/names and actor before removing any active partial lines.
   await conn.query('INSERT INTO order_cancellations(order_id,actor_id,actor_name,actor_role,reason,whole_order,items) VALUES(?,?,?,?,?,?,?::jsonb)',[id,user.id,user.name,user.role,reason.trim()||'Cancelled by staff',fullyCancelled,JSON.stringify(selected)]);
   let status=order.status;
   if(fullyCancelled){
    status='cancelled';
-   await conn.query("UPDATE orders SET status='cancelled',cancelled_at=NOW() WHERE id=?",[id]);
+   // A cancelled order gives its bill number back: if it was the latest, the next order reuses it.
+   await conn.query("UPDATE orders SET status='cancelled',cancelled_at=NOW(),bill_number=NULL,bill_date=NULL WHERE id=? AND payment_status<>'paid'",[id]);
    if(order.table_id){
     // Last group of a seated reservation cancelled before cooking: release the reservation so the table is not stuck.
     const [[table]]=await conn.query('SELECT active_booking_id FROM restaurant_tables WHERE id=?',[order.table_id]);

@@ -1,0 +1,94 @@
+/* Premium sign-in: hotel staff (Hotel ID + PIN) and Super Admin (username + password). Screen only. */
+@media screen {
+.signin-premium { --si-bg:#0d0e12; --si-panel:#14161c; --si-card:#fbfaf7; --si-ink:#17181c; --si-muted:#6b6a66; --si-line:#e6e1d6; --si-gold:#c9a24a; --si-gold-deep:#8a6a1f; --si-gold-soft:#f5ecd6;
+  min-height:100vh; min-height:100dvh; display:grid; place-items:center; padding:32px 20px calc(32px + var(--login-keyboard-inset,0px)); background:radial-gradient(1200px 600px at 15% -10%,rgba(201,162,74,.18),transparent 60%),radial-gradient(900px 500px at 110% 110%,rgba(201,162,74,.10),transparent 60%),var(--si-bg); color:var(--si-ink); font-family:var(--font-sans,Inter,system-ui,sans-serif); }
+.signin-premium::before,.signin-premium::after { display:none; }
+.signin-shell { width:min(1040px,100%); display:grid; grid-template-columns:1.05fr 1fr; border-radius:28px; overflow:hidden; background:var(--si-panel); box-shadow:0 40px 120px rgba(0,0,0,.55),0 0 0 1px rgba(201,162,74,.16); }
+.signin-aside { position:relative; display:flex; flex-direction:column; justify-content:space-between; gap:40px; padding:44px 44px 36px; color:#efe9dc; background:linear-gradient(160deg,rgba(201,162,74,.14),transparent 45%),linear-gradient(0deg,rgba(255,255,255,.02),rgba(255,255,255,.02)); overflow:hidden; }
+.signin-aside::after { content:""; position:absolute; right:-140px; bottom:-140px; width:380px; height:380px; border-radius:50%; border:1px solid rgba(201,162,74,.22); box-shadow:0 0 0 46px rgba(201,162,74,.04),0 0 0 92px rgba(201,162,74,.03); pointer-events:none; }
+.signin-brand { display:flex; align-items:center; gap:14px; }
+.signin-brand b { display:block; font-size:19px; font-weight:800; letter-spacing:-.01em; }
+.signin-brand small { display:block; margin-top:2px; color:var(--si-gold); font-size:11.5px; letter-spacing:.22em; text-transform:uppercase; }
+.signin-logo { width:46px; height:46px; flex:none; display:grid; place-items:center; border-radius:14px; font-weight:900; font-size:22px; color:#1a1407; background:linear-gradient(145deg,#f1d68f,var(--si-gold) 55%,#9c7a2c); box-shadow:0 10px 26px rgba(201,162,74,.35),inset 0 1px 0 rgba(255,255,255,.5); }
+.signin-pitch h2 { margin:0 0 22px; font-size:clamp(26px,2.6vw,34px); line-height:1.18; font-weight:800; letter-spacing:-.02em; color:#fbf6ea; max-width:15ch; }
+.signin-pitch ul { list-style:none; margin:0; padding:0; display:grid; gap:14px; }
+.signin-pitch li { display:flex; align-items:center; gap:12px; font-size:14.5px; color:#d9d2c3; }
+.signin-pitch li svg { flex:none; padding:7px; width:32px; height:32px; border-radius:10px; color:var(--si-gold); background:rgba(201,162,74,.1); border:1px solid rgba(201,162,74,.2); }
+.signin-foot { display:flex; align-items:center; gap:8px; color:#9d968a; font-size:12.5px; }
+.signin-foot svg { color:var(--si-gold); }
+.signin-card { position:relative; background:var(--si-card); padding:48px 46px 40px; display:flex; flex-direction:column; justify-content:center; min-height:560px; }
+.signin-mobile-brand { display:none; }
+.signin-form { display:grid; gap:16px; }
+.signin-form h1 { margin:2px 0 0; font-size:30px; line-height:1.15; font-weight:800; letter-spacing:-.02em; color:var(--si-ink); }
+.signin-form>p { margin:0 0 6px; color:var(--si-muted); font-size:14.5px; line-height:1.55; }
+.signin-badge { justify-self:start; display:inline-flex; align-items:center; gap:6px; padding:6px 11px; border-radius:999px; font-size:11px; font-weight:700; letter-spacing:.16em; color:var(--si-gold-deep); background:var(--si-gold-soft); border:1px solid rgba(201,162,74,.35); }
+.signin-badge.master { color:#f3e3b8; background:#1b1c22; border-color:#2b2c33; }
+.signin-field { display:grid; gap:8px; }
+.signin-field>span { font-size:12.5px; font-weight:700; letter-spacing:.04em; color:#3d3c39; }
+.signin-field>div:not(.web-otp-grid) { display:flex; align-items:center; gap:10px; height:54px; padding:0 14px; border-radius:14px; background:#fff; border:1.5px solid var(--si-line); transition:border-color .18s,box-shadow .18s; }
+.signin-field>div:not(.web-otp-grid):focus-within { border-color:var(--si-gold); box-shadow:0 0 0 4px rgba(201,162,74,.16); }
+.signin-field>div>svg { color:#9a958a; flex:none; }
+.signin-field input { flex:1; min-width:0; height:100%; border:0; outline:0; background:transparent; font-size:16px; color:var(--si-ink); font-variant-numeric:tabular-nums; box-shadow:none; padding:0; }
+.signin-premium .signin-field,.signin-premium .hotel-id-field { width:100%; max-width:none; margin:0; text-align:left; }
+.signin-premium .signin-field>div:not(.web-otp-grid) { width:100%; box-sizing:border-box; }
+.signin-premium .signin-field input,.signin-premium .hotel-id-field input { width:auto; min-width:0; min-height:0; height:100%; margin:0; padding:0; border:0; border-radius:0; outline:0; background:transparent; box-shadow:none; text-align:left; letter-spacing:normal; font:500 16px/1 var(--font-sans,Inter,system-ui,sans-serif); color:var(--si-ink); }
+/* Global and template input rules use long :not() chains and !important; the field shell owns the border here. */
+.signin-premium .signin-field input.signin-input,.signin-premium .signin-field input.signin-input:focus,.signin-premium .signin-field input.signin-input:focus-visible { border:0 !important; border-radius:0 !important; background:transparent !important; background-image:none !important; box-shadow:none !important; outline:0 !important; }
+.signin-field input::placeholder { color:#b6b1a6; }
+.signin-eye { display:grid; place-items:center; width:36px; height:36px; margin-right:-6px; border:0; border-radius:10px; background:transparent; color:#7d786d; cursor:pointer; }
+.signin-eye:hover { background:#f2eee5; }
+.signin-pin.web-otp-grid { justify-content:space-between; gap:8px; margin:0; }
+.signin-pin.web-otp-grid>span { flex:1; max-width:58px; height:58px; border:1.5px solid var(--si-line); border-radius:14px; background:#fff; }
+.signin-pin.web-otp-grid>span::after { display:none; }
+.signin-pin.web-otp-grid>span.filled { border-color:var(--si-gold); background:#fffdf7; box-shadow:0 6px 16px rgba(138,106,31,.14); }
+.signin-pin.web-otp-grid>span.active { border-color:var(--si-gold); box-shadow:0 0 0 4px rgba(201,162,74,.16); animation:none; }
+.signin-pin.web-otp-grid b { font-size:26px; color:var(--si-ink); }
+.signin-pin.web-otp-grid u { border-color:var(--si-gold); background:var(--si-gold); }
+.signin-primary { height:54px; display:flex; align-items:center; justify-content:center; gap:8px; border:0; border-radius:14px; font-size:15.5px; font-weight:700; color:#fbf6ea; background:linear-gradient(180deg,#24252c,#121318); box-shadow:0 12px 26px rgba(18,19,24,.28),inset 0 1px 0 rgba(255,255,255,.08); cursor:pointer; margin-top:4px; }
+.signin-primary:hover:not(:disabled) { background:linear-gradient(180deg,#2c2d35,#17181e); }
+.signin-primary:disabled { opacity:.45; cursor:not-allowed; }
+.signin-divider { display:flex; align-items:center; gap:12px; color:#a7a296; font-size:12px; letter-spacing:.14em; text-transform:uppercase; margin-top:6px; }
+.signin-divider::before,.signin-divider::after { content:""; flex:1; height:1px; background:var(--si-line); }
+.signin-switch { display:flex; align-items:center; gap:14px; width:100%; padding:14px 16px; border-radius:16px; text-align:left; cursor:pointer; color:var(--si-ink); background:linear-gradient(180deg,#fff,#faf7f0); border:1.5px solid var(--si-line); transition:border-color .18s,transform .18s,box-shadow .18s; }
+.signin-switch:hover { border-color:var(--si-gold); transform:translateY(-1px); box-shadow:0 10px 24px rgba(138,106,31,.12); }
+.signin-switch>svg:first-child { flex:none; width:40px; height:40px; padding:10px; border-radius:12px; color:var(--si-gold); background:#17181c; }
+.signin-switch span { flex:1; display:grid; gap:2px; }
+.signin-switch b { font-size:15px; }
+.signin-switch small { color:var(--si-muted); font-size:12.5px; }
+.signin-switch>svg:last-child { color:#9a958a; }
+.signin-link,.signin-back { justify-self:center; display:inline-flex; align-items:center; gap:6px; border:0; background:transparent; color:var(--si-gold-deep); font-size:13px; font-weight:600; cursor:pointer; padding:6px 8px; border-radius:8px; text-align:center; }
+.signin-link:hover,.signin-back:hover { background:var(--si-gold-soft); }
+.signin-card .web-otp-error { margin:0; padding:11px 13px; border-radius:12px; font-size:13.5px; color:#9b2c22; background:#fdecea; border:1px solid #f3c7c1; text-align:left; }
+.signin-card .otp-spinner { justify-self:center; margin:0; }
+.signin-verified { display:grid; justify-items:center; gap:8px; text-align:center; color:var(--si-ink); }
+.signin-verified svg { color:#2f8f5b; }
+.signin-verified h1 { margin:6px 0 0; font-size:28px; }
+.signin-verified p { margin:0; color:var(--si-muted); }
+.signin-premium.is-master .signin-card { background:linear-gradient(180deg,#fbfaf7,#f6f2e9); }
+@media (max-width:860px) {
+  .signin-premium { padding:18px 14px calc(18px + var(--login-keyboard-inset,0px)); place-items:start center; }
+  .signin-shell { grid-template-columns:1fr; border-radius:24px; }
+  .signin-aside { display:none; }
+  .signin-card { min-height:0; padding:28px 22px 26px; }
+  .signin-mobile-brand { display:flex; align-items:center; gap:10px; margin-bottom:22px; font-size:17px; font-weight:800; }
+  .signin-mobile-brand .signin-logo { width:38px; height:38px; border-radius:12px; font-size:18px; }
+  .signin-form h1 { font-size:26px; }
+}
+@media (max-width:360px) { .signin-pin.web-otp-grid { gap:5px; } .signin-pin.web-otp-grid>span { height:52px; } }
+}
+@media screen {
+.signin-shell>*,.signin-form,.signin-form>*,.signin-field { min-width:0; }
+.signin-pin.web-otp-grid { position:relative; width:100%; }
+.signin-pin.web-otp-grid>span { width:auto; min-width:0; }
+.signin-pin .web-otp-input { position:absolute; inset:0; width:100%; height:100%; opacity:0; }
+}
+@media screen {
+.signin-premium .signin-pin.web-otp-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; margin:0; }
+.signin-premium .signin-pin.web-otp-grid>span { width:auto; max-width:none; min-width:0; height:58px; transform:none; }
+@media (max-width:360px) { .signin-premium .signin-pin.web-otp-grid { gap:5px; } .signin-premium .signin-pin.web-otp-grid>span { height:50px; } }
+}
+@media screen {
+.signin-premium .signin-switch-new { border-color:rgba(201,162,74,.55); background:linear-gradient(180deg,#fffaf0,var(--si-gold-soft)); }
+.signin-premium .signin-switch-new>svg:first-child { color:#1a1407; background:linear-gradient(145deg,#f1d68f,var(--si-gold) 55%,#9c7a2c); }
+.signin-premium .signin-switch-new small { color:var(--si-gold-deep); font-weight:600; }
+}

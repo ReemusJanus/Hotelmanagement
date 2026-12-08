@@ -60,6 +60,12 @@ export async function ensureSchema(connection, schema, statements) {
     await connection.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS booking_id BIGINT REFERENCES bookings(id), ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ');
     await connection.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS parcel_charge DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (parcel_charge >= 0)');
     await connection.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_split JSONB NULL');
+    // A dine-in guest can have single items packed to take away; they stay on the table's bill.
+    await connection.query('ALTER TABLE order_items ADD COLUMN IF NOT EXISTS takeaway BOOLEAN NOT NULL DEFAULT FALSE');
+    // Asked when the waiter requests the bill: is anything to be handed over as a parcel?
+    await connection.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS takeaway_requested BOOLEAN NOT NULL DEFAULT FALSE');
+    // Deleted combos that appear on past bills are archived (hidden) instead of removed.
+    await connection.query('ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ NULL');
     await connection.query(`DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='orders'::regclass AND conname='orders_status_check' AND pg_get_constraintdef(oid) LIKE '%cancelled%') THEN ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_status_check; ALTER TABLE orders ADD CONSTRAINT orders_status_check CHECK(status IN ('new','preparing','ready','collected','received','served','billing_requested','completed','cancelled')); END IF; END $$`);
     await connection.query(`DO $$ BEGIN IF EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND indexname='orders_booking_active_unique' AND indexdef NOT LIKE '%cancelled%') THEN DROP INDEX orders_booking_active_unique; END IF; END $$`);
     await connection.query("CREATE UNIQUE INDEX IF NOT EXISTS orders_booking_active_unique ON orders(booking_id) WHERE booking_id IS NOT NULL AND status NOT IN ('completed','cancelled')");
@@ -68,6 +74,24 @@ export async function ensureSchema(connection, schema, statements) {
     await connection.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS bill_number INTEGER, ADD COLUMN IF NOT EXISTS bill_date DATE');
     await connection.query("UPDATE orders o SET bill_date=o.created_at::date, bill_number=(SELECT COUNT(*) FROM orders daily WHERE daily.created_at>=DATE(o.created_at) AND daily.created_at<DATE(o.created_at)+INTERVAL '1 day' AND daily.id<=o.id) WHERE o.status='completed' AND o.payment_status='paid' AND o.bill_number IS NULL");
     await connection.query('CREATE UNIQUE INDEX IF NOT EXISTS orders_daily_bill_unique ON orders (bill_date, bill_number) WHERE bill_number IS NOT NULL');
+    // Bill numbers restart at #1 every day (business time zone) and are given when an order is opened,
+    // so the number staff see is the number printed. Same lock key as payment-time numbering.
+    await connection.query(`CREATE OR REPLACE FUNCTION assign_daily_bill_number() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  IF NEW.bill_number IS NULL AND NEW.cancelled_at IS NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended(TG_TABLE_SCHEMA || ':bills:' || CURRENT_DATE::text, 0));
+    NEW.bill_date := CURRENT_DATE;
+    EXECUTE format('SELECT COALESCE(MAX(bill_number),0)+1 FROM %I.orders WHERE bill_date=$1', TG_TABLE_SCHEMA) INTO NEW.bill_number USING NEW.bill_date;
+  END IF;
+  RETURN NEW;
+END $f$`);
+    await connection.query('DROP TRIGGER IF EXISTS orders_daily_bill_number ON orders');
+    await connection.query('CREATE TRIGGER orders_daily_bill_number BEFORE INSERT ON orders FOR EACH ROW EXECUTE FUNCTION assign_daily_bill_number()');
+    // One-time catch-up: open orders without a number get the next numbers of the day they were created.
+    await connection.query(`WITH todo AS (SELECT id, created_at::date d FROM orders WHERE bill_number IS NULL AND cancelled_at IS NULL AND status<>'cancelled'),
+      base AS (SELECT x.d, COALESCE(MAX(o.bill_number),0) b FROM (SELECT DISTINCT d FROM todo) x LEFT JOIN orders o ON o.bill_date=x.d GROUP BY x.d),
+      numbered AS (SELECT t.id, t.d, base.b + ROW_NUMBER() OVER (PARTITION BY t.d ORDER BY t.id) n FROM todo t JOIN base USING (d))
+      UPDATE orders o SET bill_date=numbered.d, bill_number=numbered.n FROM numbered WHERE o.id=numbered.id`);
   }
   const indexes = statements === tenantDDL ? [
     ['bookings','booking_slot','table_id,booking_date,status'],
@@ -80,6 +104,9 @@ export async function ensureSchema(connection, schema, statements) {
   ] : [['company_registration_requests','registration_status','status,created_at'],['saas_invoices','invoice_month','billing_month,status'],['usage_logins','company_login','company_id,logged_in_at']];
   for (const [table,name,columns] of indexes) await connection.query(`CREATE INDEX IF NOT EXISTS ${quoteIdentifier(name)} ON ${id}.${quoteIdentifier(table)} (${columns})`);
   if (statements === masterDDL) {
+    // Super Admin signs in with a username and a scrypt password hash, separate from hotel PINs.
+    await connection.query('ALTER TABLE master_users ADD COLUMN IF NOT EXISTS username VARCHAR(80), ADD COLUMN IF NOT EXISTS password_hash TEXT, ADD COLUMN IF NOT EXISTS failed_logins INTEGER NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ');
+    await connection.query('CREATE UNIQUE INDEX IF NOT EXISTS master_users_username_unique ON master_users (lower(username)) WHERE username IS NOT NULL');
     await ensureTemplates(connection);
     await connection.query('CREATE OR REPLACE VIEW tenant_waiting_list AS SELECT * FROM company_registration_requests WHERE completed_at IS NULL');
     await connection.query('CREATE OR REPLACE VIEW tenant_registrations AS SELECT * FROM company_registration_requests WHERE completed_at IS NOT NULL');

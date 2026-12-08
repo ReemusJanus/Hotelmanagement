@@ -1,4 +1,5 @@
-import {requireProductionSecrets,originAllowed,securityHeaders,createAttemptLimiter,safeError} from './security.js';
+import crypto from 'node:crypto';
+import {requireProductionSecrets,originAllowed,securityHeaders,createAttemptLimiter,safeError,clientAddress} from './security.js';
 import express from 'express';
 import cors from 'cors';
 import http from 'node:http';
@@ -23,6 +24,7 @@ import { createRoleRouter } from './routes/portal.routes.js';
 
 import {
   initMasterController,
+  bootstrapMasterLogin,
   syncCompanyUsers,
   ensureDailyFinanceTables,
   migrateTenantImages,
@@ -50,6 +52,12 @@ let adminPool, masterPool;
 
 app.use(cors());
 app.use(express.json({ limit: '6mb' }));
+
+// Sign-in brute-force limits per client address: hotel PIN login and the stricter Super Admin login.
+const hotelLoginLimit = createAttemptLimiter({ limit: 30, windowMs: 60000, key: clientAddress });
+const masterLoginLimit = createAttemptLimiter({ limit: 10, windowMs: 15 * 60000, key: clientAddress });
+app.post('/api/public/resolve-login', hotelLoginLimit);
+app.post(['/api/master/login', '/api/login'], (req, res, next) => req.headers.authorization ? next() : masterLoginLimit(req, res, next));
 
 const socketDatabase = value => validTenant(value) ? String(value) : value === 'master' ? 'master' : null;
 
@@ -202,7 +210,7 @@ app.use('/api', async (req, res, next) => {
 
 // Master routes authentication check for master endpoints
 app.use('/api', (req, res, next) => {
-  if (['/live', '/health', '/framework', '/login', '/public/companies', '/public/resolve-login', '/public/company-registrations', '/public/onboarding-status', '/public/complete-registration'].includes(req.path)) {
+  if (['/live', '/health', '/framework', '/login', '/master/login', '/public/companies', '/public/resolve-login', '/public/company-registrations', '/public/onboarding-status', '/public/complete-registration'].includes(req.path)) {
     return next();
   }
   const session = verifyPortalToken(req.headers.authorization);
@@ -266,9 +274,11 @@ async function initialize() {
   }
 
   const [[masterCount]] = await masterPool.query('SELECT COUNT(*) count FROM master_users');
-  if (!masterCount.count && process.env.MASTER_BOOTSTRAP_PIN) {
-    await masterPool.query("INSERT INTO master_users (name,pin) VALUES ('Byteberrytech Master',?)", [process.env.MASTER_BOOTSTRAP_PIN]);
+  if (!masterCount.count && (process.env.MASTER_BOOTSTRAP_PIN || process.env.MASTER_BOOTSTRAP_USERNAME)) {
+    // The legacy PIN column is required but no longer signs anyone in as Super Admin.
+    await masterPool.query("INSERT INTO master_users (name,pin) VALUES ('Byteberrytech Master',?)", [process.env.MASTER_BOOTSTRAP_PIN || `off-${crypto.randomBytes(7).toString('hex')}`]);
   }
+  await bootstrapMasterLogin();
 
   if (process.env.SEED_DEMO_DATA === 'true') {
     await masterPool.query("INSERT INTO companies (company_name,database_name,cy_db,admin_name,email,status) VALUES ('KnockOUT 1','knockout','knockout','Arjun Kumar','admin@knockout1.local','active') ON CONFLICT DO NOTHING");

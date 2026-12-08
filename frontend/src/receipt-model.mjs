@@ -5,7 +5,8 @@ export function receiptModel(order,data,bill={}) {
  const items=(order.items||bill.items||[]).map((line,index)=>{
   const menu=data.menu?.find(m=>m.id===line.menuId),source=bill.items?.[index];
   const price=number(line.price)??(!paid?(number(source?.price)??number(menu?.price)):null);
-  return {name:line.name||source?.name||menu?.name||'Menu item',qty:Number(line.qty),price,amount:price===null?null:price*Number(line.qty)};
+  const name=line.name||source?.name||menu?.name||'Menu item';
+  return {name:(line.takeaway??source?.takeaway)?`${name} (Parcel)`:name,qty:Number(line.qty),price,amount:price===null?null:price*Number(line.qty)};
  });
  const subtotal=number(order.subtotal)??items.reduce((sum,line)=>sum+(line.amount||0),0);
  const adjustments=[['Tax',number(order.tax)??number(bill.tax)],['CGST',number(order.cgst)??number(bill.cgst)],['Service charge',number(order.serviceCharge)??number(bill.service)],['Parcel charge',number(order.parcelCharges)??number(bill.parcelCharges)],['Packaging charges',number(order.packagingCharges)??number(bill.packagingCharges)],['Discount',number(order.discount)??number(bill.discount)]].filter(([,value])=>value!==null&&value!==0).map(([label,value])=>({label,value:label==='Discount'?-Math.abs(value):value}));

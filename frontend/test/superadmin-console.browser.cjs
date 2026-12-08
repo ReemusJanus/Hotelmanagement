@@ -1,5 +1,5 @@
 // Superadmin console against a real local backend (seeded test database only).
-// TEST_URL=http://127.0.0.1:5304 MASTER_PIN=654321 HOTEL_A=1234 PIN_A=111111 PGURL=postgres://postgres@127.0.0.1:55432/knockout_e2e node frontend/test/superadmin-console.browser.cjs
+// TEST_URL=http://127.0.0.1:5304 MASTER_USER=master MASTER_PASSWORD=test-master-password-1 HOTEL_A=1234 PIN_A=111111 PGURL=postgres://postgres@127.0.0.1:55432/knockout_e2e node frontend/test/superadmin-console.browser.cjs
 const assert=require('node:assert/strict');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'/Users/reemusjanus/Library/Caches/ms-playwright-go/1.57.0/package');
 const pg=require(require.resolve('pg',{paths:[__dirname+'/../../backend',__dirname+'/../../node_modules']}));
@@ -7,10 +7,10 @@ const E=process.env,U=E.TEST_URL,api=async(token,path,method='GET',body)=>{const
 (async()=>{const db=new pg.Client(E.PGURL);await db.connect();const q=async(s,v)=>(await db.query(s,v)).rows;
  const browser=await chromium.launch({executablePath:E.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
  try{
-  const master=(await api(null,'/public/resolve-login','POST',{hotelId:'',pin:E.MASTER_PIN})).body;
+  const master=(await api(null,'/master/login','POST',{username:E.MASTER_USER,password:E.MASTER_PASSWORD})).body;
   await api(master.accessToken,'/master/appearance','PUT',{templateId:null});
   const open=async(width=1440)=>{const p=await browser.newPage({viewport:{width,height:900}});p.errors=[];p.on('pageerror',e=>p.errors.push(e.message));
-   const fresh=(await api(null,'/public/resolve-login','POST',{hotelId:'',pin:E.MASTER_PIN})).body;
+   const fresh=(await api(null,'/master/login','POST',{username:E.MASTER_USER,password:E.MASTER_PASSWORD})).body;
    await p.addInitScript(u=>{if(!sessionStorage.getItem('knockout-portal-user')){sessionStorage.setItem('knockout-portal-user',JSON.stringify(u));sessionStorage.setItem('knockout-access-token',u.accessToken)}},fresh);await p.goto(U);await p.getByRole('heading',{name:'Platform overview'}).waitFor();return p};
   const tpl=p=>p.evaluate(()=>document.documentElement.dataset.template||'classic');
   const nav=(p,n)=>p.locator('aside nav button:visible').filter({hasText:n}).first().click();
