@@ -5,7 +5,7 @@ export function receiptModel(order,data,bill={}) {
  const items=(order.items||bill.items||[]).map((line,index)=>{
   const menu=data.menu?.find(m=>m.id===line.menuId),source=bill.items?.[index];
   const price=number(line.price)??(!paid?(number(source?.price)??number(menu?.price)):null);
-  const name=line.name||source?.name||menu?.name||'Menu item';
+  const portion=String(line.portion??source?.portion??'').trim(),base=line.name||source?.name||menu?.name||'Menu item',combo=line.comboItems??source?.comboItems,withPortion=portion?`${base} (${portion})`:base,name=Array.isArray(combo)&&combo.length?`${withPortion} [${combo.map(c=>`${c.quantity}× ${c.name}`).join(' + ')}]`:withPortion;
   return {name:(line.takeaway??source?.takeaway)?`${name} (Parcel)`:name,qty:Number(line.qty),price,amount:price===null?null:price*Number(line.qty)};
  });
  const subtotal=number(order.subtotal)??items.reduce((sum,line)=>sum+(line.amount||0),0);

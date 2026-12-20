@@ -169,14 +169,16 @@ export async function companySummary(company) {
   try {
     if (!validTenant(company.databaseName)) throw new Error('Invalid tenant database');
     const db = `"${company.databaseName}"`;
-    const [[users], [orders], [revenue], [stock], [daily]] = await Promise.all([
+    const [[users], [orders], [revenue], [stock], [daily], [flags]] = await Promise.all([
       masterPool.query('SELECT tenant_user_id id,name,role,pin,phone,active FROM company_users WHERE company_id=? ORDER BY role,name', [company.id]),
       adminPool.query(`SELECT COUNT(*) count FROM ${db}.orders WHERE status NOT IN ('completed','cancelled')`),
       adminPool.query(`SELECT COALESCE(SUM(total),0) total FROM ${db}.orders WHERE payment_status='paid'`),
       adminPool.query(`SELECT COUNT(*) count FROM ${db}.inventory WHERE quantity<=min_quantity`),
-      adminPool.query(`SELECT to_char(completed_at, 'YYYY-MM-DD') AS day,COUNT(*) bills,COALESCE(SUM(total),0) total FROM ${db}.orders WHERE payment_status='paid' AND completed_at IS NOT NULL GROUP BY to_char(completed_at,'YYYY-MM-DD') ORDER BY day DESC LIMIT 31`)
+      adminPool.query(`SELECT to_char(completed_at, 'YYYY-MM-DD') AS day,COUNT(*) bills,COALESCE(SUM(total),0) total FROM ${db}.orders WHERE payment_status='paid' AND completed_at IS NOT NULL GROUP BY to_char(completed_at,'YYYY-MM-DD') ORDER BY day DESC LIMIT 31`),
+      adminPool.query(`SELECT COALESCE((SELECT direct_billing FROM ${db}.settings WHERE id=1),FALSE) "directBilling"`)
     ]);
     return {
+      directBilling: !!flags[0]?.directBilling,
       ...company,
       users: users.map(user => ({ ...user, active: !!user.active })),
       staffCount: users.filter(user => user.active).length,
@@ -226,7 +228,7 @@ export async function provisionCompany({ companyName, adminName, email = '', pho
     await conn.query(`INSERT INTO ${tenant}.settings (id,hotel_name,tax_rate,cgst_rate,service_charge,currency) VALUES (1,?,2.5,2.5,18,'INR')`, [companyName]);
     await conn.query(`INSERT INTO ${tenant}.users (name,role,pin,phone,email,active) VALUES (?,'admin',?,?,?,TRUE)`, [adminName, adminPin, phone, email]);
     await conn.query(`INSERT INTO ${tenant}.menu_items (id,name,category,description,price,icon,image_url,image_object,is_combo,available) SELECT id,name,category,description,price,icon,image_url,image_object,is_combo,available FROM knockout.menu_items`);
-    await conn.query(`INSERT INTO ${tenant}.combo_components (combo_id,menu_id,quantity) SELECT combo_id,menu_id,quantity FROM knockout.combo_components`);
+    await conn.query(`INSERT INTO ${tenant}.combo_components (combo_id,menu_id,quantity,custom_name) SELECT combo_id,menu_id,quantity,custom_name FROM knockout.combo_components`);
     // New companies start with no stock records; admins add their own inventory.
     await syncSequences(conn, databaseName);
 
@@ -349,7 +351,9 @@ export async function resolveLogin(req, res) {
 
   const user = matches[0];
   await masterPool.query('INSERT INTO usage_logins (company_id,user_id,role) SELECT id,?,? FROM companies WHERE database_name=?', [user.id, user.role, user.companyDatabase]);
-  res.json({ ...user, template: await tenantTemplate(masterPool, user.companyDatabase), accessToken: issuePortalToken(user) });
+  // Hotel staff stay signed in for 6 hours from login, then must sign in again.
+  const accessToken = issuePortalToken(user, HOTEL_SESSION_MS);
+  res.json({ ...user, template: await tenantTemplate(masterPool, user.companyDatabase), accessToken, sessionExpiresAt: new Date(Date.now() + HOTEL_SESSION_MS).toISOString() });
 }
 
 export async function onboardingStatus(req, res) {
@@ -406,6 +410,7 @@ export async function completeRegistration(req, res) {
 }
 
 const MASTER_LOCK_AFTER = 5, MASTER_SESSION_MS = 4 * 60 * 60 * 1000;
+export const HOTEL_SESSION_MS = 6 * 60 * 60 * 1000;
 const audit = (event, details = {}) => console.warn(JSON.stringify({ event, ...details, at: new Date().toISOString() }));
 /** Super Admin sign-in: username + password only. Five misses lock the account for 15 minutes. */
 export async function postMasterLogin(req, res) {
@@ -506,6 +511,12 @@ export async function approveRegistration(req, res) {
   res.json({ ok: true, status: 'approved', request });
 }
 
+/** Keeps the tenant's copy of the Juicer module in step: when off, juice orders go to the Chef. */
+async function syncJuicerModule(db, enabled) {
+  if (!validTenant(db)) return;
+  await adminPool.query(`UPDATE "${db}".settings SET juicer_module=? WHERE id=1`, [enabled !== false]);
+}
+
 export async function updateCompanyModules(req, res) {
   const key = String(req.body.module || '');
   const enabled = req.body.enabled;
@@ -516,9 +527,22 @@ export async function updateCompanyModules(req, res) {
 
   const modules = { ...parseModules(company.modules), [key]: enabled };
   await masterPool.query('UPDATE companies SET modules=? WHERE id=?', [JSON.stringify(modules), req.params.id]);
+  if (key === 'juicer') await syncJuicerModule(company.databaseName, enabled);
   broadcastChangeFn(company.databaseName, 'company.modules', { modules, changedModule: key, enabled });
   await console_.audit(req, enabled ? 'module.enabled' : 'module.disabled', { id: req.params.id, companyName: company.companyName }, key);
   res.json({ ok: true, modules });
+}
+
+/** Super Admin: orders of this company skip the Chef/Juicer screens and go straight to billing. */
+export async function updateCompanyDirectBilling(req, res) {
+  if (typeof req.body.enabled !== 'boolean') return res.status(400).json({ message: 'Choose on or off' });
+  const [[company]] = await masterPool.query('SELECT company_name "companyName",database_name "databaseName" FROM companies WHERE id=?', [req.params.id]);
+  if (!company) return res.status(404).json({ message: 'Company not found' });
+  if (!validTenant(company.databaseName)) return res.status(400).json({ message: 'Invalid tenant database' });
+  await adminPool.query(`UPDATE "${company.databaseName}".settings SET direct_billing=? WHERE id=1`, [req.body.enabled]);
+  broadcastChangeFn(company.databaseName, 'company.settings', { directBilling: req.body.enabled });
+  await console_.audit(req, req.body.enabled ? 'direct_billing.enabled' : 'direct_billing.disabled', { id: req.params.id, companyName: company.companyName }, 'Direct billing');
+  res.json({ ok: true, directBilling: req.body.enabled });
 }
 
 export async function updateInvoiceStatus(req, res) {

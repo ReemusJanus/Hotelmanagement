@@ -280,6 +280,14 @@ async function initialize() {
   }
   await bootstrapMasterLogin();
 
+  // Tenant copy of each company's Juicer module: when it is off, juice orders are routed to the Chef.
+  const { parseModules: readModules } = await import('./middleware/auth.js');
+  const [juicerFlags] = await masterPool.query('SELECT database_name "db",modules FROM companies');
+  for (const { db, modules } of juicerFlags) {
+    if (!/^(?:knockout(?:_[0-9]+)?|tenant_[a-z][a-z0-9_]{1,54})$/.test(db || '')) continue;
+    await adminPool.query(`UPDATE "${db}".settings SET juicer_module=? WHERE id=1`, [readModules(modules).juicer !== false]).catch(() => {});
+  }
+
   if (process.env.SEED_DEMO_DATA === 'true') {
     await masterPool.query("INSERT INTO companies (company_name,database_name,cy_db,admin_name,email,status) VALUES ('KnockOUT 1','knockout','knockout','Arjun Kumar','admin@knockout1.local','active') ON CONFLICT DO NOTHING");
   }

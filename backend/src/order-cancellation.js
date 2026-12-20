@@ -36,7 +36,15 @@ async function cancel(req,res,wholeOrder){
   if(override){
    if(reason.trim().length<3)fail('Enter a reason for deleting this group',400);
    if(order.payment_status==='paid'||order.status==='completed')fail('Paid bills cannot be deleted.');
-  }else assertCancellable(order,lines,selected,wholeOrder);
+  }else{
+   const [[flags]]=await conn.query('SELECT direct_billing FROM settings WHERE id=1');
+   // Direct billing has no kitchen step for table orders: items can be removed any time before payment.
+   if(flags?.direct_billing&&order.order_type!=='parcel'){if(order.payment_status==='paid'||['completed','cancelled'].includes(order.status))fail('Paid or closed orders cannot be changed.');if(!selected.length&&!wholeOrder)fail('Item not found in order',404)}
+   else assertCancellable(order,lines,selected,wholeOrder);
+  }
+  // Part of this parcel is already paid: the paid rounds stay; only items added afterwards can be removed.
+  const prior=order.prior_payment;
+  if(prior&&(selected.length===lines.length||selected.some(x=>Number(x.batch_no)<=Number(prior.batch))))fail('These items are already paid. Only items added after the payment can be removed.');
   const fullyCancelled=selected.length===lines.length;
   // Snapshot prices/quantities/names and actor before removing any active partial lines.
   await conn.query('INSERT INTO order_cancellations(order_id,actor_id,actor_name,actor_role,reason,whole_order,items) VALUES(?,?,?,?,?,?,?::jsonb)',[id,user.id,user.name,user.role,reason.trim()||'Cancelled by staff',fullyCancelled,JSON.stringify(selected)]);

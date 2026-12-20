@@ -110,10 +110,10 @@ test('dine-in parcel items and combo delete',{skip:!process.env.PG_TEMPLATE_TEST
    await q("UPDATE knockout.orders SET bill_date=CURRENT_DATE-1 WHERE bill_date=CURRENT_DATE");
    const tables=(await q("SELECT t.id FROM knockout.restaurant_tables t WHERE t.active AND t.status='available' AND t.order_id IS NULL AND NOT EXISTS(SELECT 1 FROM knockout.bookings b WHERE b.table_id=t.id AND b.status IN ('confirmed','seated')) ORDER BY t.id LIMIT 3")).map(r=>r.id);
    const one=await call(waiter,'/orders','POST',{tableId:tables[0],items:[{menuId:A.id,qty:1}]}),two=await call(waiter,'/orders','POST',{tableId:tables[1],items:[{menuId:A.id,qty:1}]});
-   const parcel=await call(admin,'/parcels','POST',{items:[{menuId:A.id,qty:1}]});
+   const parcel=await call(admin,'/parcels','POST',{customerName:'Numbered',items:[{menuId:A.id,qty:1}]});
    const num=async id=>(await q('SELECT bill_number,bill_date=CURRENT_DATE today,guest_name FROM knockout.orders WHERE id=$1',[id]))[0];
    assert.deepEqual([(await num(one.body.id)).bill_number,(await num(two.body.id)).bill_number,(await num(parcel.body.id)).bill_number],[1,2,3]);
-   assert.equal((await num(parcel.body.id)).guest_name,'Parcel #3','unnamed parcels are named by bill number, not order id');
+   assert.equal((await num(parcel.body.id)).guest_name,'Numbered','the customer name is kept');
    const st=(await call(admin,'/state')).body.orders.find(o=>o.id===two.body.id);assert.equal(st.billNumber,2);assert.equal(st.dailyNumber,2);
    // Delete the latest (#3): the next order reuses #3.
    assert.equal((await call(admin,`/orders/${parcel.body.id}/cancel`,'POST',{reason:'mistake',adminOverride:true})).code,200);
@@ -122,6 +122,17 @@ test('dine-in parcel items and combo delete',{skip:!process.env.PG_TEMPLATE_TEST
    // Paying keeps the number given at opening.
    await served(two.body.id);await call(waiter,`/orders/${two.body.id}/request-bill`,'POST',{parcel:false});
    const paid=await call(admin,`/orders/${two.body.id}/finalize`,'POST',{paymentMethod:'Cash'});assert.equal(paid.code,200);assert.equal(paid.body.billNumber,2);
+  });
+  await t.test('a combo can include extra items that are not on the menu',async()=>{
+   assert.equal((await call(admin,'/combos','POST',{name:'Bad Extra',price:99,components:[{name:'  ',quantity:1}]})).code,400,'extra items need a name');
+   const combo=await call(admin,'/combos','POST',{name:'Snack Box',price:149,components:[{menuId:A.id,quantity:1},{name:' Mayonnaise   dip ',quantity:2}]});assert.equal(combo.code,201,JSON.stringify(combo.body));
+   let item=(await call(admin,'/state')).body.menu.find(m=>m.id===combo.body.id);
+   assert.deepEqual(item.components.map(c=>[c.name,c.quantity,!!c.custom]).sort(),[[(await q('SELECT name FROM knockout.menu_items WHERE id=$1',[A.id]))[0].name,1,false],['Mayonnaise dip',2,true]].sort());
+   assert.equal((await q("SELECT COUNT(*)::int n FROM knockout.menu_items WHERE name='Mayonnaise dip'"))[0].n,0,'extras never become menu dishes');
+   const onlyExtras=await call(admin,`/combos/${combo.body.id}`,'PUT',{name:'Snack Box',price:149,components:[{name:'Soft drink',quantity:1}]});assert.equal(onlyExtras.code,200);
+   item=(await call(admin,'/state')).body.menu.find(m=>m.id===combo.body.id);assert.deepEqual(item.components.map(c=>c.name),['Soft drink']);
+   const order=await call(admin,'/parcels','POST',{customerName:'Combo buyer',items:[{menuId:combo.body.id,qty:1}]});assert.equal(order.code,201,'a combo with extras can be ordered');
+   assert.equal((await call(admin,`/combos/${combo.body.id}`,'DELETE')).code,200);
   });
  }finally{if(process.env.SHOW_LOGS)console.log(logs.slice(-2500));await stop();await client?.end();await control.query(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);await control.end()}
 });

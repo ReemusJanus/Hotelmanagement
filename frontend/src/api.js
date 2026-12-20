@@ -7,6 +7,32 @@ function portalIdentity(){
   }catch{}
   return{role:localStorage.getItem('knockout-portal-role')||'admin',companyDatabase:localStorage.getItem('knockout-company-db')||'knockout'};
 }
+// A hotel login lasts 6 hours from sign-in. It survives closing the tab or browser
+// (e.g. a waiter's tablet), and ends automatically when the server-issued token expires.
+const PERSISTED_SESSION='knockout-portal-session';
+/** Expiry time (ms) stamped by the server inside the signed token; 0 when unreadable. */
+export function tokenExpiry(token){
+  try{const part=String(token||'').split('.')[0].replace(/-/g,'+').replace(/_/g,'/');return Number(JSON.parse(atob(part+'='.repeat((4-part.length%4)%4))).exp)||0}catch{return 0}
+}
+export function persistSession(user){
+  const token=sessionStorage.getItem('knockout-access-token');
+  if(!user||!token||['superadmin','applicant'].includes(user.role))return;
+  try{localStorage.setItem(PERSISTED_SESSION,JSON.stringify({user,token}))}catch{}
+}
+export function clearPersistedSession(){try{localStorage.removeItem(PERSISTED_SESSION)}catch{}}
+/** Restores the last hotel login into this tab if it is still within its 6 hours. */
+export function restorePersistedSession(){
+  try{
+    if(sessionStorage.getItem('knockout-portal-user')&&sessionStorage.getItem('knockout-access-token'))return;
+    const saved=JSON.parse(localStorage.getItem(PERSISTED_SESSION)||'null');
+    if(saved?.user&&saved.token&&tokenExpiry(saved.token)>Date.now()){
+      sessionStorage.setItem('knockout-access-token',saved.token);
+      sessionStorage.setItem('knockout-portal-user',JSON.stringify(saved.user));
+      if(saved.user.companyDatabase)localStorage.setItem('knockout-company-db',saved.user.companyDatabase);
+      localStorage.setItem('knockout-portal-role',saved.user.role);
+    }else clearPersistedSession();
+  }catch{clearPersistedSession()}
+}
 export async function api(path, options={}) {
   const identity=portalIdentity(),companyDatabase=identity.companyDatabase;
   const buildRole=import.meta.env.VITE_PORTAL_ROLE||'admin',activeRole=identity.role||buildRole;
@@ -17,11 +43,13 @@ export async function api(path, options={}) {
   if(response.status===401&&sessionStorage.getItem('knockout-access-token')===accessToken&&sessionStorage.getItem('knockout-portal-user')){
     sessionStorage.removeItem('knockout-portal-user');
     sessionStorage.removeItem('knockout-access-token');
+    clearPersistedSession();
     window.dispatchEvent(new CustomEvent('knockout:session-revoked',{detail:{message:data.message||'Your secure session has expired. Sign in again.'}}));
   }
   if(response.status===403&&data.code==='COMPANY_SUSPENDED'&&sessionStorage.getItem('knockout-access-token')===accessToken){
     sessionStorage.removeItem('knockout-portal-user');
     sessionStorage.removeItem('knockout-access-token');
+    clearPersistedSession();
     window.dispatchEvent(new CustomEvent('knockout:session-revoked',{detail:{message:data.message}}));
   }
   if (!response.ok) throw new Error(data?.message || 'Something went wrong');
@@ -36,11 +64,13 @@ export async function apiForm(path, form, options={}) {
   if(response.status===401&&sessionStorage.getItem('knockout-access-token')===accessToken&&sessionStorage.getItem('knockout-portal-user')){
     sessionStorage.removeItem('knockout-portal-user');
     sessionStorage.removeItem('knockout-access-token');
+    clearPersistedSession();
     window.dispatchEvent(new CustomEvent('knockout:session-revoked',{detail:{message:data.message||'Your secure session has expired. Sign in again.'}}));
   }
   if(response.status===403&&data.code==='COMPANY_SUSPENDED'&&sessionStorage.getItem('knockout-access-token')===accessToken){
     sessionStorage.removeItem('knockout-portal-user');
     sessionStorage.removeItem('knockout-access-token');
+    clearPersistedSession();
     window.dispatchEvent(new CustomEvent('knockout:session-revoked',{detail:{message:data.message}}));
   }
   if(!response.ok)throw new Error(data.message||'Unable to upload the file');

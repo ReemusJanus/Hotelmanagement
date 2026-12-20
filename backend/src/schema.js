@@ -54,18 +54,32 @@ export async function ensureSchema(connection, schema, statements) {
     await connection.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS guest_count INTEGER CHECK(guest_count BETWEEN 1 AND 200), ADD COLUMN IF NOT EXISTS session_key VARCHAR(80) UNIQUE");
     await connection.query('ALTER TABLE kitchen_staff ADD COLUMN IF NOT EXISTS user_id BIGINT UNIQUE REFERENCES users(id)');
     await connection.query('ALTER TABLE settings ADD COLUMN IF NOT EXISTS timezone TEXT');
+    // Set by Super Admin: table orders skip the Chef/Juicer screens and go straight to billing.
+    await connection.query('ALTER TABLE settings ADD COLUMN IF NOT EXISTS direct_billing BOOLEAN NOT NULL DEFAULT FALSE');
+    // Mirror of the company's Juicer module (master DB). When off, juice is routed to the Chef.
+    await connection.query('ALTER TABLE settings ADD COLUMN IF NOT EXISTS juicer_module BOOLEAN NOT NULL DEFAULT TRUE');
     await connection.query('ALTER TABLE settings ADD COLUMN IF NOT EXISTS reservation_early_minutes INTEGER NOT NULL DEFAULT 0 CHECK (reservation_early_minutes BETWEEN 0 AND 120)');
     await connection.query("ALTER TABLE bookings ADD COLUMN IF NOT EXISTS guest_count INTEGER CHECK (guest_count > 0), ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS seated_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS seated_by BIGINT REFERENCES users(id)");
     await connection.query('ALTER TABLE restaurant_tables ADD COLUMN IF NOT EXISTS active_booking_id BIGINT REFERENCES bookings(id)');
     await connection.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS booking_id BIGINT REFERENCES bookings(id), ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ');
     await connection.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS parcel_charge DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (parcel_charge >= 0)');
     await connection.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_split JSONB NULL');
+    // Items added to an already-paid parcel: the earlier payment {batch, parts:[{method,amount}]} is kept here until the balance is paid.
+    await connection.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS prior_payment JSONB NULL');
+    // A combo changed for one order (e.g. Alfaham with 2 rice instead of parotta): [{menuId|null,name,quantity}].
+    await connection.query('ALTER TABLE order_items ADD COLUMN IF NOT EXISTS combo_items JSONB NULL');
     // A dine-in guest can have single items packed to take away; they stay on the table's bill.
     await connection.query('ALTER TABLE order_items ADD COLUMN IF NOT EXISTS takeaway BOOLEAN NOT NULL DEFAULT FALSE');
+    // Customised line: a portion label such as "1 piece" (its price is stored on the line, as always).
+    await connection.query("ALTER TABLE order_items ADD COLUMN IF NOT EXISTS portion VARCHAR(60) NOT NULL DEFAULT ''");
     // Asked when the waiter requests the bill: is anything to be handed over as a parcel?
     await connection.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS takeaway_requested BOOLEAN NOT NULL DEFAULT FALSE');
     // Deleted combos that appear on past bills are archived (hidden) instead of removed.
     await connection.query('ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ NULL');
+    // A combo may include extras that are not on the menu: stored by name only, never as menu dishes.
+    await connection.query('ALTER TABLE combo_components ADD COLUMN IF NOT EXISTS custom_name VARCHAR(80) NULL');
+    await connection.query('ALTER TABLE combo_components ALTER COLUMN menu_id DROP NOT NULL');
+    await connection.query(`DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='combo_components'::regclass AND conname='combo_components_item_check') THEN ALTER TABLE combo_components ADD CONSTRAINT combo_components_item_check CHECK ((menu_id IS NOT NULL) <> (NULLIF(btrim(custom_name),'') IS NOT NULL)); END IF; END $$`);
     await connection.query(`DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='orders'::regclass AND conname='orders_status_check' AND pg_get_constraintdef(oid) LIKE '%cancelled%') THEN ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_status_check; ALTER TABLE orders ADD CONSTRAINT orders_status_check CHECK(status IN ('new','preparing','ready','collected','received','served','billing_requested','completed','cancelled')); END IF; END $$`);
     await connection.query(`DO $$ BEGIN IF EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND indexname='orders_booking_active_unique' AND indexdef NOT LIKE '%cancelled%') THEN DROP INDEX orders_booking_active_unique; END IF; END $$`);
     await connection.query("CREATE UNIQUE INDEX IF NOT EXISTS orders_booking_active_unique ON orders(booking_id) WHERE booking_id IS NOT NULL AND status NOT IN ('completed','cancelled')");

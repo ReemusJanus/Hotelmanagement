@@ -21,6 +21,7 @@ router.post('/companies', asyncRoute(masterController.createCompany));
 router.post('/company-registrations/:id/approve', asyncRoute(masterController.approveRegistration));
 router.post('/company-registrations/:id/reject', asyncRoute(masterController.rejectRegistration));
 router.patch('/companies/:id/modules', asyncRoute(masterController.updateCompanyModules));
+router.patch('/companies/:id/direct-billing', asyncRoute(masterController.updateCompanyDirectBilling));
 router.get('/ui-templates', asyncRoute((req, res) => masterController.templates.list(req, res)));
 router.post('/companies/:id/template-allowance/reset', asyncRoute((req, res) => masterController.templates.resetAllowance(req, res)));
 router.post('/template-requests/:id/review', asyncRoute((req, res) => masterController.templates.review(req, res)));

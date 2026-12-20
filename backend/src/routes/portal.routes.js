@@ -62,6 +62,8 @@ export function createRoleRouter(portalRole, { onMutation = async () => {} } = {
 
   // Parcels
   router.post('/api/parcels', asyncRoute(tenantController.createParcel));
+  router.post('/api/parcels/:id/items', asyncRoute(tenantController.addParcelItems));
+  router.put('/api/parcels/:id/items', asyncRoute(tenantController.editParcelItems));
   router.post('/api/orders/:id/mark-paid', asyncRoute(tenantController.markOrderPaid));
   router.put('/api/orders/:id/parcel-charge', asyncRoute(tenantController.setParcelCharge));
 

@@ -8,7 +8,11 @@ function prepareJob(receipt){
  const shadow=root.attachShadow({mode:'open'}),style=document.createElement('style'),copy=receipt.cloneNode(true);
  copy.className='thermal-receipt';copy.querySelectorAll('.no-print,button,details').forEach(e=>e.remove());
  copy.style.setProperty('--printable-width',`${prefs.width}mm`);copy.style.setProperty('--trailing-feed',`${prefs.feed}mm`);copy.dataset.layout=receiptLayout(prefs);
- style.textContent=thermalStyles;shadow.append(style,copy);document.body.appendChild(root);
+ style.textContent=thermalStyles;shadow.append(style,copy);
+ // Parcel bills print twice (customer + kitchen/counter copy): one receipt per page, so the cutter separates them.
+ const copies=Math.min(3,Math.max(1,Number(receipt.dataset.printCopies)||1));
+ for(let n=1;n<copies;n++){const extra=copy.cloneNode(true);extra.style.breakBefore='page';extra.style.pageBreakBefore='always';shadow.append(extra)}
+ document.body.appendChild(root);
  const page=document.createElement('style');page.dataset.thermalPage='true';
  const priorTitle=document.title;let cleaned=false;
  const cleanup=()=>{if(cleaned)return;cleaned=true;root.remove();page.remove();document.body.classList.remove('printing-thermal');document.title=priorTitle;printing=false;window.removeEventListener('afterprint',cleanup)};
@@ -23,8 +27,9 @@ function prepareJob(receipt){
 }
 export async function openPrinter(event){
  if(printing)return;
- const scope=event.currentTarget.closest('.modal-wrap')||document;
- const receipt=event.currentTarget.closest('.thermal-receipt')||scope.querySelector('.thermal-receipt');
+ const target=event?.currentTarget||event?.target||null;
+ const scope=target?.closest?.('.modal-wrap')||document;
+ const receipt=target?.closest?.('.thermal-receipt')||scope.querySelector('.thermal-receipt');
  if(!receipt||receipt.dataset.printError){if(receipt?.dataset.printError)window.alert(receipt.dataset.printError);return}
  const job=prepareJob(receipt);
  try{

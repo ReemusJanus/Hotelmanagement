@@ -56,12 +56,58 @@ export async function generatePortalPin() {
 
 export async function billFor(orderId, conn = pool) {
   const [[settings]] = await conn.query('SELECT tax_rate "taxRate",cgst_rate "cgstRate",service_charge "serviceCharge" FROM settings WHERE id=1');
-  const [items] = await conn.query('SELECT oi.menu_id "menuId",oi.quantity qty,oi.note,oi.price,oi.takeaway,m.name,m.icon,m.image_url "imageUrl" FROM order_items oi JOIN menu_items m ON m.id=oi.menu_id WHERE oi.order_id=? ORDER BY oi.id', [orderId]);
+  const [items] = await conn.query('SELECT oi.menu_id "menuId",oi.quantity qty,oi.note,oi.price,oi.takeaway,oi.portion,oi.combo_items "comboItems",m.name,m.icon,m.image_url "imageUrl" FROM order_items oi JOIN menu_items m ON m.id=oi.menu_id WHERE oi.order_id=? ORDER BY oi.id', [orderId]);
   const [[order]] = await conn.query("SELECT CASE WHEN order_type='parcel' OR EXISTS(SELECT 1 FROM order_items t WHERE t.order_id=orders.id AND t.takeaway) OR takeaway_requested THEN parcel_charge ELSE 0 END \"parcelCharges\" FROM orders WHERE id=?", [orderId]);
   const subtotal = items.reduce((s, i) => s + Number(i.price) * i.qty, 0);
   const tax = 0, cgst = 0, service = 0, parcelCharges = Number(order?.parcelCharges || 0);
   // One stored value per order, so retries and reprints can never add the charge twice.
   return { items: items.map(i => ({ ...i, price: Number(i.price) })), subtotal, tax, cgst, service, parcelCharges, total: Math.round((subtotal + parcelCharges) * 100) / 100 };
+}
+
+/** Customised line: optional portion label ("1 piece") and price per item; otherwise the menu price. */
+export function lineCustomisation(item, menuPrice) {
+  const portion = String(item.portion ?? '').trim().replace(/\s+/g, ' ');
+  if (portion.length > 60) throw Object.assign(new Error('Portion must be 60 characters or fewer'), { status: 400 });
+  let price = Number(menuPrice);
+  if (item.customPrice !== undefined && item.customPrice !== null && item.customPrice !== '') {
+    const custom = Number(item.customPrice);
+    if (!Number.isFinite(custom) || custom < 0 || custom > 100000 || Math.round(custom * 100) !== custom * 100) throw Object.assign(new Error('Custom price must be between ₹0 and ₹1,00,000 with at most 2 decimals'), { status: 400 });
+    price = custom;
+  }
+  return { portion, price };
+}
+
+/** Per-order combo contents. Returns JSON text for the combo_items column, or null for the standard combo. */
+export async function comboItemsInput(conn, item, menu) {
+  if (item.comboItems === undefined || item.comboItems === null) return null;
+  const bad = message => Object.assign(new Error(message), { status: 400 });
+  if (!menu.is_combo) throw bad('Only combos can have their contents changed');
+  if (!Array.isArray(item.comboItems) || !item.comboItems.length || item.comboItems.length > 20) throw bad('A combo needs 1–20 items');
+  const out = [];
+  for (const part of item.comboItems) {
+    const quantity = Number(part?.quantity);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) throw bad('Each combo item quantity must be 1–100');
+    if (part.menuId !== undefined && part.menuId !== null) {
+      const [[dish]] = await conn.query('SELECT id,name FROM menu_items WHERE id=? AND is_combo=FALSE AND archived_at IS NULL', [part.menuId]);
+      if (!dish) throw bad('A combo item is not on the menu');
+      out.push({ menuId: Number(dish.id), name: dish.name, quantity });
+    } else {
+      const name = String(part?.name ?? '').trim().replace(/\s+/g, ' ');
+      if (!name || name.length > 80) throw bad('Each combo item needs a name of up to 80 characters');
+      out.push({ menuId: null, name, quantity });
+    }
+  }
+  return JSON.stringify(out);
+}
+
+/** Direct billing (set by Super Admin): new table food is recorded as served, no Chef or Juicer step. Parcels still go to the kitchen. */
+async function directBilling(conn) {
+  const [[row]] = await conn.query('SELECT direct_billing FROM settings WHERE id=1');
+  return !!row?.direct_billing;
+}
+async function skipKitchen(conn, orderId, batchNo, parcel) {
+  await conn.query(`UPDATE order_items SET production_status='ready',handoff_status=? WHERE order_id=?${batchNo ? ' AND batch_no=?' : ''}`, [parcel ? 'collected' : 'received', orderId, ...(batchNo ? [batchNo] : [])]);
+  await conn.query("UPDATE orders SET status=? WHERE id=? AND status NOT IN ('completed','cancelled')", [parcel ? 'ready' : 'received', orderId]);
 }
 
 async function hasTakeawayItems(conn, orderId) {
@@ -298,21 +344,23 @@ export async function createOrder(req, res) {
     const [result] = await conn.query("INSERT INTO orders (table_id,booking_id,guest_name,waiter,status,payment_status,created_at) VALUES (?,?,?,?,'new','unpaid',NOW())", [table.id,bookingId,guestName,waiter.name]);
     for (const item of req.body.items) {
       const qty = Math.max(1, Number(item.qty) || 1), note = item.note || '', takeaway = item.takeaway === true;
-      const [[menu]] = await conn.query('SELECT price FROM menu_items WHERE id=? AND available=TRUE AND archived_at IS NULL', [item.menuId]);
+      const [[menu]] = await conn.query('SELECT price,is_combo FROM menu_items WHERE id=? AND available=TRUE AND archived_at IS NULL', [item.menuId]);
       if (!menu) throw new Error('Menu item unavailable');
+      const line = lineCustomisation(item, menu.price), combo = await comboItemsInput(conn, item, menu);
       const [existingLines] = await conn.query(
-        'SELECT id, quantity, note FROM order_items WHERE order_id=? AND menu_id=? AND batch_no=1 AND takeaway=? ORDER BY id ASC FOR UPDATE',
-        [result.insertId, item.menuId, takeaway]
+        'SELECT id, quantity, note FROM order_items WHERE order_id=? AND menu_id=? AND batch_no=1 AND takeaway=? AND portion=? AND price=? AND combo_items IS NOT DISTINCT FROM ?::jsonb ORDER BY id ASC FOR UPDATE',
+        [result.insertId, item.menuId, takeaway, line.portion, line.price, combo]
       );
       if (existingLines.length > 0) {
         const primary = existingLines[0];
         const newQty = Number(primary.quantity) + qty;
         await conn.query('UPDATE order_items SET quantity=? WHERE id=?', [newQty, primary.id]);
       } else {
-        await conn.query('INSERT INTO order_items (order_id,menu_id,quantity,note,price,batch_no,takeaway) VALUES (?,?,?,?,?,1,?)', [result.insertId, item.menuId, qty, note, menu.price, takeaway]);
+        await conn.query('INSERT INTO order_items (order_id,menu_id,quantity,note,price,batch_no,takeaway,portion,combo_items) VALUES (?,?,?,?,?,1,?,?,?::jsonb)', [result.insertId, item.menuId, qty, note, line.price, takeaway, line.portion, combo]);
       }
     }
     await conn.query("UPDATE restaurant_tables SET status='occupied',guest_name=?,booking_time='',order_id=? WHERE id=?", [guestName, result.insertId, table.id]);
+    if (await directBilling(conn)) await skipKitchen(conn, result.insertId, null, false);
     await conn.commit();
     res.status(201).json({ id: result.insertId, bill: await billFor(result.insertId) });
   } catch (e) {
@@ -333,7 +381,8 @@ export async function addOrderItems(req, res) {
     if (!order) throw Object.assign(new Error('Order not found'), { status: 404 });
     if(req.body.sessionId!==undefined&&Number(req.body.sessionId)!==order.id||req.body.tableId!==undefined&&Number(req.body.tableId)!==Number(order.table_id))throw Object.assign(new Error('Selected group does not belong to this order/table'),{status:409});
     if(order.payment_status==='paid')throw Object.assign(new Error('Paid groups cannot be changed'),{status:409});
-    if (['billing_requested', 'completed', 'cancelled'].includes(order.status)) throw Object.assign(new Error('This order is already in billing'), { status: 409 });
+    // A bill sent to Admin but not paid yet can still take more food: the bill reopens and the kitchen gets a new round.
+    if (['completed', 'cancelled'].includes(order.status)) throw Object.assign(new Error('This bill is already closed'), { status: 409 });
     const [[latest]] = await conn.query('SELECT COALESCE(MAX(batch_no),0) "batchNo" FROM order_items WHERE order_id=?', [order.id]);
     const maxBatch = Number(latest.batchNo) || 1;
     // Explicit rounds can be edited only before preparation; otherwise create a fresh round.
@@ -345,13 +394,14 @@ export async function addOrderItems(req, res) {
     }
     for (const item of req.body.items) {
       const qty = Math.max(1, Number(item.qty) || 1), note = item.note || '', takeaway = item.takeaway === true;
-      const [[menu]] = await conn.query('SELECT price FROM menu_items WHERE id=? AND available=TRUE AND archived_at IS NULL', [item.menuId]);
+      const [[menu]] = await conn.query('SELECT price,is_combo FROM menu_items WHERE id=? AND available=TRUE AND archived_at IS NULL', [item.menuId]);
       if (!menu) throw Object.assign(new Error('Menu item unavailable'), { status: 400 });
+      const line = lineCustomisation(item, menu.price), combo = await comboItemsInput(conn, item, menu);
 
-      // Check if this menu item already exists in this round (batch)
+      // Same dish, same round, same portion and price: increase that line instead of adding a duplicate row
       const [existingLines] = await conn.query(
-        'SELECT id, quantity, note, production_status FROM order_items WHERE order_id=? AND menu_id=? AND batch_no=? AND takeaway=? ORDER BY id ASC FOR UPDATE',
-        [order.id, item.menuId, batchNo, takeaway]
+        'SELECT id, quantity, note, production_status FROM order_items WHERE order_id=? AND menu_id=? AND batch_no=? AND takeaway=? AND portion=? AND price=? AND combo_items IS NOT DISTINCT FROM ?::jsonb ORDER BY id ASC FOR UPDATE',
+        [order.id, item.menuId, batchNo, takeaway, line.portion, line.price, combo]
       );
 
       if (existingLines.length > 0) {
@@ -373,14 +423,16 @@ export async function addOrderItems(req, res) {
         }
       } else {
         await conn.query(
-          "INSERT INTO order_items (order_id,menu_id,quantity,note,price,batch_no,production_status,handoff_status,takeaway) VALUES (?,?,?,?,?,?,'new','pending',?)",
-          [order.id, item.menuId, qty, note, menu.price, batchNo, takeaway]
+          "INSERT INTO order_items (order_id,menu_id,quantity,note,price,batch_no,production_status,handoff_status,takeaway,portion,combo_items) VALUES (?,?,?,?,?,?,'new','pending',?,?,?::jsonb)",
+          [order.id, item.menuId, qty, note, line.price, batchNo, takeaway, line.portion, combo]
         );
       }
     }
-    await conn.query("UPDATE orders SET status='new' WHERE id=? AND status IN ('new','preparing','ready','collected','received','served')", [order.id]);
+    const reopened = order.status === 'billing_requested';
+    await conn.query("UPDATE orders SET status='new' WHERE id=? AND status IN ('new','preparing','ready','collected','received','served','billing_requested')", [order.id]);
+    if (await directBilling(conn)) await skipKitchen(conn, order.id, batchNo, false);
     await conn.commit();
-    res.status(201).json({ id: order.id, batchNo, bill: await billFor(order.id) });
+    res.status(201).json({ id: order.id, batchNo, reopened, bill: await billFor(order.id) });
   } catch (e) {
     await conn.rollback();
     throw e;
@@ -477,6 +529,142 @@ function paymentInput(body, total) {
   return {method:body.paymentMethod, split:null};
 }
 
+/** Earlier payment parts of a parcel that got more items after paying. */
+function priorParts(order) {
+  const parts = order?.prior_payment?.parts;
+  return Array.isArray(parts) ? parts.map(p => ({ method: p.method, amount: Number(p.amount) })) : [];
+}
+const paise = n => Math.round(Number(n || 0) * 100);
+/** The payment for the bill: what was paid earlier plus this payment for the balance, merged per method. */
+function paymentWithPrior(order, body, total) {
+  const earlier = priorParts(order);
+  if (!earlier.length) return paymentInput(body, total);
+  const balance = (paise(total) - earlier.reduce((s, p) => s + paise(p.amount), 0)) / 100;
+  if (balance < 0) throw Object.assign(new Error('The bill is now less than what was already paid. Add the items back or settle the difference manually.'), { status: 409 });
+  const now = balance === 0 ? { method: earlier.length === 1 ? earlier[0].method : 'Split', split: null } : paymentInput(body, balance);
+  if (!now) return null;
+  const parts = balance === 0 ? [] : now.split ? JSON.parse(now.split) : [{ method: now.method, amount: balance }];
+  const merged = {};
+  for (const p of [...earlier, ...parts]) merged[p.method] = (merged[p.method] || 0) + paise(p.amount);
+  const methods = PAY_METHODS.filter(m => merged[m] > 0);
+  if (methods.length === 1) return { method: methods[0], split: null };
+  return { method: 'Split', split: JSON.stringify(methods.map(m => ({ method: m, amount: merged[m] / 100 }))) };
+}
+
+/** Admin adds more food to a parcel order (even after it was paid); the extra goes to the kitchen as a new round. */
+export async function addParcelItems(req, res) {
+  if (req.portalSession.role !== 'admin') return res.status(403).json({ message: 'Parcel orders are managed by Admin' });
+  if (!Array.isArray(req.body.items) || !req.body.items.length) return res.status(400).json({ message: 'Add at least one food item' });
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[order]] = await conn.query('SELECT * FROM orders WHERE id=? FOR UPDATE', [req.params.id]);
+    if (!order) throw Object.assign(new Error('Order not found'), { status: 404 });
+    if (order.order_type !== 'parcel') throw Object.assign(new Error('Only parcel orders can be changed here'), { status: 400 });
+    if (['completed', 'cancelled'].includes(order.status)) throw Object.assign(new Error('This parcel is already closed. Start a new parcel order.'), { status: 409 });
+    const [[latest]] = await conn.query('SELECT COALESCE(MAX(batch_no),1) "batchNo" FROM order_items WHERE order_id=?', [order.id]);
+    const paidBatch = Number(latest.batchNo) || 1, batchNo = paidBatch + 1;
+    for (const item of req.body.items) {
+      const qty = Number(item.qty);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 1000) throw Object.assign(new Error('Quantity must be 1–1000'), { status: 400 });
+      const [[menu]] = await conn.query('SELECT price,is_combo FROM menu_items WHERE id=? AND available=TRUE AND archived_at IS NULL', [item.menuId]);
+      if (!menu) throw Object.assign(new Error('Menu item unavailable'), { status: 400 });
+      const line = lineCustomisation(item, menu.price), combo = await comboItemsInput(conn, item, menu);
+      await conn.query("INSERT INTO order_items (order_id,menu_id,quantity,note,price,batch_no,production_status,handoff_status,portion,combo_items) VALUES (?,?,?,?,?,?,'new','pending',?,?::jsonb)", [order.id, item.menuId, qty, String(item.note || '').slice(0, 300), line.price, batchNo, line.portion, combo]);
+    }
+    // Paid already: keep that payment on record and reopen the bill for the extra amount only.
+    if (order.payment_status === 'paid') {
+      const parts = order.payment_split ? order.payment_split.map(p => ({ method: p.method, amount: Number(p.amount) })) : [{ method: order.payment_method, amount: Number(order.total) }];
+      await conn.query("UPDATE orders SET payment_status='unpaid',payment_method=NULL,payment_split=NULL,prior_payment=?::jsonb WHERE id=?", [JSON.stringify({ batch: paidBatch, parts }), order.id]);
+    }
+    await conn.query("UPDATE orders SET status='new' WHERE id=? AND status IN ('new','preparing','ready','collected','received','served')", [order.id]);
+    const bill = await billFor(order.id, conn);
+    const [[fresh]] = await conn.query('SELECT prior_payment FROM orders WHERE id=?', [order.id]);
+    const paid = priorParts(fresh).reduce((s, p) => s + paise(p.amount), 0) / 100;
+    await conn.commit();
+    res.status(201).json({ id: order.id, batchNo, bill, paidEarlier: paid, balanceDue: Math.max(0, (paise(bill.total) - paise(paid)) / 100) });
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+/** Takes `paise` off recorded payment parts, Cash first (cash is what is handed back). */
+function refundFromParts(parts, refundPaise) {
+  let left = refundPaise;
+  const ordered = [...parts].sort((a, b) => (a.method === 'Cash' ? -1 : 0) - (b.method === 'Cash' ? -1 : 0));
+  const out = ordered.map(p => { const take = Math.min(left, paise(p.amount)); left -= take; return { method: p.method, amount: (paise(p.amount) - take) / 100 }; }).filter(p => p.amount > 0);
+  const methods = PAY_METHODS.filter(m => out.some(p => p.method === m));
+  if (methods.length > 1) return { method: 'Split', split: JSON.stringify(methods.map(m => ({ method: m, amount: out.find(p => p.method === m).amount }))) };
+  return { method: methods[0] || parts[0]?.method || 'Cash', split: null };
+}
+
+/** Admin changes or removes parcel items the kitchen has not started (customer changed their mind). */
+export async function editParcelItems(req, res) {
+  if (req.portalSession.role !== 'admin') return res.status(403).json({ message: 'Parcel orders are managed by Admin' });
+  const changes = req.body?.items, reason = String(req.body?.reason ?? '').trim().slice(0, 500);
+  if (!Array.isArray(changes) || !changes.length || changes.length > 200) return res.status(400).json({ message: 'Nothing to change' });
+  for (const c of changes) if (!Number.isSafeInteger(Number(c?.lineId)) || !Number.isInteger(Number(c?.qty)) || Number(c.qty) < 0 || Number(c.qty) > 1000) return res.status(400).json({ message: 'Each item needs a quantity of 0–1000' });
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[order]] = await conn.query('SELECT * FROM orders WHERE id=? FOR UPDATE', [req.params.id]);
+    if (!order) throw Object.assign(new Error('Order not found'), { status: 404 });
+    if (order.order_type !== 'parcel') throw Object.assign(new Error('Only parcel orders can be changed here'), { status: 400 });
+    if (['completed', 'cancelled'].includes(order.status)) throw Object.assign(new Error('This parcel is already closed'), { status: 409 });
+    const [lines] = await conn.query('SELECT oi.*,m.name FROM order_items oi JOIN menu_items m ON m.id=oi.menu_id WHERE oi.order_id=? ORDER BY oi.id FOR UPDATE OF oi', [order.id]);
+    const removed = [];
+    let remaining = lines.map(l => ({ ...l }));
+    for (const c of changes) {
+      const line = remaining.find(l => Number(l.id) === Number(c.lineId));
+      if (!line) throw Object.assign(new Error('An item is no longer on this parcel. Refresh and try again.'), { status: 404 });
+      const qty = Number(c.qty);
+      if (qty === Number(line.quantity)) continue;
+      if (((line.production_status || 'new') !== 'new' || (line.handoff_status || 'pending') !== 'pending')) throw Object.assign(new Error(`${line.name} is already being prepared and cannot be changed`), { status: 409 });
+      if (qty < Number(line.quantity)) removed.push({ ...line, quantity: Number(line.quantity) - qty });
+      line.quantity = qty;
+    }
+    remaining = remaining.filter(l => Number(l.quantity) > 0);
+    if (!remaining.length) throw Object.assign(new Error('A parcel needs at least one item. To drop the whole order, delete the parcel instead.'), { status: 409 });
+    for (const line of lines) {
+      const next = remaining.find(l => Number(l.id) === Number(line.id));
+      if (!next) await conn.query('DELETE FROM order_items WHERE id=?', [line.id]);
+      else if (Number(next.quantity) !== Number(line.quantity)) await conn.query('UPDATE order_items SET quantity=? WHERE id=?', [next.quantity, line.id]);
+    }
+    if (removed.length) {
+      const user = await actor(conn, req.portalSession);
+      await conn.query('INSERT INTO order_cancellations(order_id,actor_id,actor_name,actor_role,reason,whole_order,items) VALUES(?,?,?,?,?,FALSE,?::jsonb)', [order.id, user.id, user.name, user.role, reason || 'Customer changed the parcel order', JSON.stringify(removed)]);
+    }
+    const status = remaining.every(x => ['collected', 'received'].includes(x.handoff_status)) ? 'collected' : remaining.every(x => x.production_status === 'ready') ? 'ready' : remaining.every(x => (x.production_status || 'new') === 'new') ? 'new' : 'preparing';
+    await conn.query('UPDATE orders SET status=? WHERE id=?', [status, order.id]);
+    const bill = await billFor(order.id, conn), total = paise(bill.total);
+    let refund = 0, balanceDue = 0;
+    // Money already taken: hand back the difference, or keep it as "paid earlier" and collect the rest.
+    const paidParts = order.payment_status === 'paid' ? (order.payment_split ? order.payment_split.map(p => ({ method: p.method, amount: Number(p.amount) })) : [{ method: order.payment_method, amount: Number(order.total) }]) : priorParts(order);
+    const paid = paidParts.reduce((s, p) => s + paise(p.amount), 0);
+    if (paidParts.length && total <= paid) {
+      refund = (paid - total) / 100;
+      const pay = refund > 0 ? refundFromParts(paidParts, paid - total) : order.payment_status === 'paid' ? { method: order.payment_method, split: order.payment_split ? JSON.stringify(order.payment_split) : null } : refundFromParts(paidParts, 0);
+      await conn.query("UPDATE orders SET payment_status='paid',payment_method=?,payment_split=?::jsonb,prior_payment=NULL,subtotal=?,tax=?,service_charge=?,total=? WHERE id=?", [pay.method, pay.split, bill.subtotal, bill.tax, bill.service, bill.total, order.id]);
+    } else if (paidParts.length) {
+      balanceDue = (total - paid) / 100;
+      if (order.payment_status === 'paid') {
+        const [[latest]] = await conn.query('SELECT COALESCE(MAX(batch_no),1) "b" FROM order_items WHERE order_id=?', [order.id]);
+        await conn.query("UPDATE orders SET payment_status='unpaid',payment_method=NULL,payment_split=NULL,prior_payment=?::jsonb WHERE id=?", [JSON.stringify({ batch: Number(latest.b) || 1, parts: paidParts }), order.id]);
+      }
+    } else balanceDue = bill.total;
+    await conn.commit();
+    res.json({ id: order.id, status, bill, refund, balanceDue });
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
 export async function getOrderBill(req, res) {
   const [[order]] = await pool.query('SELECT o.*,o.bill_number "dailyNumber" FROM orders o WHERE o.id=?', [req.params.id]);
   if (!order) return res.status(404).json({ message: 'Order not found' });
@@ -501,10 +689,10 @@ export async function finalizeOrder(req, res) {
       return res.json({id:order.id, paymentStatus:order.payment_status, paymentMethod:order.payment_method, paymentSplit:order.payment_split, billNumber:order.bill_number, billDate:order.bill_date, bill});
     }
     bill = await billFor(order.id, conn);
-    const alreadyPaid = order.payment_status === 'paid', payment = alreadyPaid ? {method:order.payment_method, split:order.payment_split == null ? null : JSON.stringify(order.payment_split)} : paymentInput(req.body, bill.total);
+    const alreadyPaid = order.payment_status === 'paid', payment = alreadyPaid ? {method:order.payment_method, split:order.payment_split == null ? null : JSON.stringify(order.payment_split)} : paymentWithPrior(order, req.body, bill.total);
     if (!payment?.method) throw Object.assign(new Error('Record Cash or Card / UPI payment before completing this order'), {status:400});
     const numbering = await assignDailyBillNumber(conn, order.id);
-    await conn.query("UPDATE orders SET status='completed',payment_status='paid',payment_method=?,payment_split=?::jsonb,subtotal=?,tax=?,service_charge=?,total=?,completed_at=NOW() WHERE id=?", [payment.method, payment.split, bill.subtotal, bill.tax, bill.service, bill.total, order.id]);
+    await conn.query("UPDATE orders SET status='completed',payment_status='paid',payment_method=?,payment_split=?::jsonb,prior_payment=NULL,subtotal=?,tax=?,service_charge=?,total=?,completed_at=NOW() WHERE id=?", [payment.method, payment.split, bill.subtotal, bill.tax, bill.service, bill.total, order.id]);
     if (order.table_id) await syncTableSessions(conn,order.table_id,{releaseReservation:true,afterDining:true});
     await conn.commit();
     res.json({ id: order.id, paymentStatus: 'paid', paymentMethod: payment.method, paymentSplit: payment.split && JSON.parse(payment.split), ...numbering, bill });
@@ -520,6 +708,9 @@ export async function finalizeOrder(req, res) {
 export async function createParcel(req, res) {
   if (req.portalSession.role !== 'admin') return res.status(403).json({ message: 'Parcel orders are created by Admin' });
   if (!req.body.items?.length) return res.status(400).json({ message: 'Add at least one food item' });
+  // The customer name is required: it is how the counter and kitchen call out and sort out each parcel.
+  const customerName = String(req.body.customerName ?? '').trim().replace(/\s+/g, ' ').slice(0, 120);
+  if (!customerName) return res.status(400).json({ message: 'Enter the customer name for this parcel' });
   // Paid at the counter now (Cash, Card / UPI, or split between the two), or left unpaid for later.
   const split = Array.isArray(req.body.payments) && req.body.payments.length > 0;
   const paymentMethod = split ? 'Split' : (req.body.paymentMethod || null);
@@ -527,13 +718,13 @@ export async function createParcel(req, res) {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    const [result] = await conn.query("INSERT INTO orders (table_id,order_type,guest_name,customer_phone,waiter,status,payment_status,payment_method,created_at) VALUES (NULL,'parcel',?,?,?,'new','unpaid',NULL,NOW())", [String(req.body.customerName || '').trim().slice(0, 120) || 'Parcel Customer', req.body.customerPhone || '', req.body.adminName || 'Admin']);
+    const [result] = await conn.query("INSERT INTO orders (table_id,order_type,guest_name,customer_phone,waiter,status,payment_status,payment_method,created_at) VALUES (NULL,'parcel',?,?,?,'new','unpaid',NULL,NOW())", [customerName, req.body.customerPhone || '', req.body.adminName || 'Admin']);
     for (const item of req.body.items) {
-      const [[menu]] = await conn.query('SELECT price FROM menu_items WHERE id=? AND available=TRUE', [item.menuId]);
+      const [[menu]] = await conn.query('SELECT price,is_combo FROM menu_items WHERE id=? AND available=TRUE', [item.menuId]);
       if (!menu) throw new Error('Menu item unavailable');
-      await conn.query('INSERT INTO order_items (order_id,menu_id,quantity,note,price) VALUES (?,?,?,?,?)', [result.insertId, item.menuId, item.qty, item.note || '', menu.price]);
+      const line = lineCustomisation(item, menu.price), combo = await comboItemsInput(conn, item, menu);
+      await conn.query('INSERT INTO order_items (order_id,menu_id,quantity,note,price,portion,combo_items) VALUES (?,?,?,?,?,?,?::jsonb)', [result.insertId, item.menuId, item.qty, item.note || '', line.price, line.portion, combo]);
     }
-    if (!String(req.body.customerName || '').trim()) await conn.query("UPDATE orders SET guest_name='Parcel #'||COALESCE(bill_number::text,id::text) WHERE id=?", [result.insertId]);
     const charge = parcelChargeInput(req.body.parcelCharge);
     if (charge) await conn.query('UPDATE orders SET parcel_charge=? WHERE id=?', [charge, result.insertId]);
     const bill = await billFor(result.insertId, conn);
@@ -556,15 +747,15 @@ export async function markOrderPaid(req, res) {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    const [[order]] = await conn.query('SELECT id,order_type,status,payment_status,payment_method,payment_split,parcel_charge FROM orders WHERE id=? FOR UPDATE', [req.params.id]);
+    const [[order]] = await conn.query('SELECT id,order_type,status,payment_status,payment_method,payment_split,parcel_charge,prior_payment FROM orders WHERE id=? FOR UPDATE', [req.params.id]);
     if (!order) { await conn.rollback(); return res.status(404).json({ message: 'Order not found' }); }
     if (order.order_type !== 'parcel') { await conn.rollback(); return res.status(400).json({ message: 'Advance payment is only available for parcel orders' }); }
     if (['completed','cancelled'].includes(order.status)) { await conn.rollback(); return res.status(409).json({ message: 'Parcel is already completed' }); }
     await applyParcelCharge(conn, order, parcelChargeInput(req.body?.parcelCharge));
     // A retried request after payment returns the recorded payment instead of charging again.
     if (order.payment_status === 'paid') { const bill = await billFor(order.id, conn); await conn.commit(); return res.json({ id: order.id, paymentStatus: 'paid', paymentMethod: order.payment_method, paymentSplit: order.payment_split, bill }); }
-    const bill = await billFor(order.id, conn), payment = paymentInput(req.body, bill.total);
-    await conn.query("UPDATE orders SET payment_status='paid',payment_method=?,payment_split=?::jsonb,subtotal=?,tax=?,service_charge=?,total=? WHERE id=?", [payment.method, payment.split, bill.subtotal, bill.tax, bill.service, bill.total, order.id]);
+    const bill = await billFor(order.id, conn), payment = paymentWithPrior(order, req.body, bill.total);
+    await conn.query("UPDATE orders SET payment_status='paid',payment_method=?,payment_split=?::jsonb,prior_payment=NULL,subtotal=?,tax=?,service_charge=?,total=? WHERE id=?", [payment.method, payment.split, bill.subtotal, bill.tax, bill.service, bill.total, order.id]);
     await conn.commit();
     res.json({ id: order.id, paymentStatus: 'paid', paymentMethod: payment.method, paymentSplit: payment.split && JSON.parse(payment.split), bill });
   } catch (e) {
@@ -1023,6 +1214,23 @@ export async function updateMenuItemAvailability(req, res) {
   res.json({ ok: true, id: Number(req.params.id), available: req.body.available });
 }
 
+/** Saves combo contents: menu dishes ({menuId, quantity}) and extras not on the menu ({name, quantity}). */
+async function saveComboComponents(conn, comboId, components) {
+  if (!Array.isArray(components) || !components.length) throw Object.assign(new Error('Add at least one item to the combo'), { status: 400 });
+  for (const component of components) {
+    const quantity = Math.min(100, Math.max(1, Number(component.quantity) || 1));
+    if (component.menuId) {
+      const [[item]] = await conn.query('SELECT id FROM menu_items WHERE id=? AND is_combo=FALSE', [component.menuId]);
+      if (!item) throw Object.assign(new Error('A selected combo item is invalid'), { status: 400 });
+      await conn.query('INSERT INTO combo_components (combo_id,menu_id,quantity) VALUES (?,?,?)', [comboId, item.id, quantity]);
+    } else {
+      const name = String(component.name || '').trim().replace(/\s+/g, ' ');
+      if (!name || name.length > 80) throw Object.assign(new Error('Give each extra combo item a name (up to 80 characters)'), { status: 400 });
+      await conn.query('INSERT INTO combo_components (combo_id,menu_id,quantity,custom_name) VALUES (?,NULL,?,?)', [comboId, quantity, name]);
+    }
+  }
+}
+
 export async function createCombo(req, res) {
   if (req.portalSession.role !== 'admin') return res.status(403).json({ message: 'Admin access required' });
   const { name, description = '', price, icon = '🎁', components = [] } = req.body;
@@ -1031,11 +1239,7 @@ export async function createCombo(req, res) {
   try {
     await conn.beginTransaction();
     const [result] = await conn.query("INSERT INTO menu_items (name,category,description,price,icon,available,is_combo) VALUES (?,'Combo Offers',?,?,?,TRUE,TRUE)", [name, description, Number(price), icon]);
-    for (const component of components) {
-      const [[item]] = await conn.query('SELECT id FROM menu_items WHERE id=? AND is_combo=FALSE', [component.menuId]);
-      if (!item) throw new Error('A selected combo item is invalid');
-      await conn.query('INSERT INTO combo_components (combo_id,menu_id,quantity) VALUES (?,?,?)', [result.insertId, component.menuId, Math.max(1, Number(component.quantity) || 1)]);
-    }
+    await saveComboComponents(conn, result.insertId, components);
     await conn.commit();
     res.status(201).json({ id: result.insertId });
   } catch (e) {
@@ -1055,9 +1259,7 @@ export async function updateCombo(req, res) {
     const [updated] = await conn.query("UPDATE menu_items SET name=?,category='Combo Offers',description=?,price=?,icon=?,available=TRUE,is_combo=TRUE WHERE id=? AND is_combo=TRUE AND archived_at IS NULL", [name, description, Number(price), icon, req.params.id]);
     if (!updated.affectedRows) throw Object.assign(new Error('Combo not found'), { status: 404 });
     await conn.query('DELETE FROM combo_components WHERE combo_id=?', [req.params.id]);
-    for (const component of components) {
-      await conn.query('INSERT INTO combo_components (combo_id,menu_id,quantity) VALUES (?,?,?)', [req.params.id, component.menuId, Math.max(1, Number(component.quantity) || 1)]);
-    }
+    await saveComboComponents(conn, req.params.id, components);
     await conn.commit();
     res.json({ ok: true });
   } catch (e) {

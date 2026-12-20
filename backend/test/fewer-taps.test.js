@@ -50,10 +50,10 @@ test('fewer-taps server rules: booking availability, seated release, default par
    assert.equal((await q('SELECT status FROM knockout.restaurant_tables WHERE id=$1',[free[1].id]))[0].status,'available');
   });
 
-  await t.test('parcel name is optional and defaults to its parcel number',async()=>{
-   const unnamed=await call(admin,'/parcels','POST',{customerName:'  ',items:[{menuId:menu.id,qty:2}]});assert.equal(unnamed.code,201);
-   const [row]=await q('SELECT guest_name,bill_number FROM knockout.orders WHERE id=$1',[unnamed.body.id]);
-   assert.equal(row.guest_name,`Parcel #${row.bill_number}`,'unnamed parcels are named by their daily bill number');
+  await t.test('parcel customer name is required',async()=>{
+   const before=(await q('SELECT COUNT(*)::int n FROM knockout.orders'))[0].n;
+   for(const customerName of ['  ',undefined,'']){const r=await call(admin,'/parcels','POST',{customerName,items:[{menuId:menu.id,qty:2}]});assert.equal(r.code,400,JSON.stringify(r.body));assert.match(r.body.message,/customer name/i)}
+   assert.equal((await q('SELECT COUNT(*)::int n FROM knockout.orders'))[0].n,before,'nothing created without a name');
    const named=await call(admin,'/parcels','POST',{customerName:' Ravi ',items:[{menuId:menu.id,qty:1}]});
    assert.equal((await q('SELECT guest_name FROM knockout.orders WHERE id=$1',[named.body.id]))[0].guest_name,'Ravi');
    assert.equal((await call(waiter,'/parcels','POST',{items:[{menuId:menu.id,qty:1}]})).code,403,'waiter still cannot create parcels');
